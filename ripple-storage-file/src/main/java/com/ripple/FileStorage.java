@@ -10,67 +10,107 @@ public final class FileStorage implements StorageEngine {
     private static final String ACTIVE = " WHERE id=? AND grp=? AND lease=? AND available>?";
     private final String url;
 
+    private static final int SCHEMA_VERSION = 3;
+    private static final List<Migration> MIGRATIONS =
+            List.of(
+                    FileStorage::initialSchema,
+                    FileStorage::addDeliveryFlags,
+                    FileStorage::addHistoryHeaders);
+
     public FileStorage(Path file) {
         url = "jdbc:sqlite:" + file.toAbsolutePath();
         write(c -> {
-            update(c, "CREATE TABLE IF NOT EXISTS sub(topic TEXT,grp TEXT,PRIMARY KEY(topic,grp))");
-            update(
-                    c,
-                    """
-                            CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                              id TEXT,topic TEXT,grp TEXT,body TEXT,ordering TEXT,due INTEGER,
-                              available INTEGER,lease TEXT,attempts INTEGER DEFAULT 0,dead INTEGER DEFAULT 0,
-                              UNIQUE(id,grp))
-                            """);
-            for (String field : List.of("skipped", "failure_type")) {
-                try (Statement stmt = c.createStatement();
-                     ResultSet r =
-                             stmt.executeQuery(
-                                     "SELECT count(*) FROM pragma_table_info('queue') WHERE name='"
-                                     + field
-                                     + "'")) {
-                    if (r.next() && r.getInt(1) == 0) {
-                        update(
-                                c,
-                                "ALTER TABLE queue ADD COLUMN "
-                                + field
-                                + (field.equals("skipped")
-                                        ? " INTEGER NOT NULL DEFAULT 0"
-                                        : " TEXT"));
-                    }
-                }
-            }
-            update(c, "CREATE INDEX IF NOT EXISTS q_ready ON queue(topic,grp,ordering,seq)");
-            update(
-                    c,
-                    "CREATE TABLE IF NOT EXISTS catalog(topic TEXT PRIMARY KEY,policy TEXT NOT NULL DEFAULT 'FULL')");
-            update(
-                    c,
-                    "CREATE TABLE IF NOT EXISTS clients(topic TEXT,grp TEXT,instance TEXT,stamp BIGINT,PRIMARY KEY(topic,grp,instance))");
-            update(
-                    c,
-                    "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT,grp TEXT,action TEXT,worker TEXT,stamp BIGINT)");
-            update(c, "CREATE INDEX IF NOT EXISTS events_id ON events(id)");
-            update(
-                    c,
-                    "CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,topic TEXT,body TEXT,ordering TEXT,due INTEGER,sender TEXT,created BIGINT)");
-            try (Statement stmt = c.createStatement();
-                 ResultSet fields =
-                         stmt.executeQuery(
-                                 "SELECT count(*) FROM pragma_table_info('history') WHERE name='headers'")) {
-                if (fields.next() && fields.getInt(1) == 0) {
-                    update(c, "ALTER TABLE history ADD COLUMN headers TEXT");
-                }
-            }
-            update(
-                    c,
-                    "CREATE VIEW IF NOT EXISTS outstanding AS SELECT q.id,q.topic,h.seq,q.grp,q.dead FROM queue q JOIN history h ON q.id=h.id");
-            update(c, "INSERT OR IGNORE INTO catalog(topic) SELECT DISTINCT topic FROM sub");
-            update(
-                    c,
-                    "INSERT OR IGNORE INTO history(id,topic,body,ordering,due,created) SELECT id,topic,body,ordering,due,0 FROM queue ORDER BY seq");
+            migrate(c);
             return null;
         });
+    }
+
+    private interface Migration {
+        void apply(Connection c) throws SQLException;
+    }
+
+    private static void migrate(Connection c) throws SQLException {
+        int version = userVersion(c);
+        if (version > SCHEMA_VERSION) {
+            throw new IllegalStateException("Unsupported SQLite schema version " + version);
+        }
+        for (int next = version; next < SCHEMA_VERSION; next++) {
+            MIGRATIONS.get(next).apply(c);
+            update(c, "PRAGMA user_version = " + (next + 1));
+        }
+    }
+
+    private static int userVersion(Connection c) throws SQLException {
+        try (Statement s = c.createStatement();
+             ResultSet r = s.executeQuery("PRAGMA user_version")) {
+            return r.next() ? r.getInt(1) : 0;
+        }
+    }
+
+    /** 新库直接建最终表结构；旧库会由后续迁移补齐缺失列。 */
+    private static void initialSchema(Connection c) throws SQLException {
+        update(c, "CREATE TABLE IF NOT EXISTS sub(topic TEXT,grp TEXT,PRIMARY KEY(topic,grp))");
+        update(
+                c,
+                """
+                        CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                          id TEXT,topic TEXT,grp TEXT,body TEXT,ordering TEXT,due INTEGER,
+                          available INTEGER,lease TEXT,attempts INTEGER DEFAULT 0,dead INTEGER DEFAULT 0,
+                          skipped INTEGER NOT NULL DEFAULT 0,failure_type TEXT,
+                          UNIQUE(id,grp))
+                        """);
+        update(c, "CREATE INDEX IF NOT EXISTS q_ready ON queue(topic,grp,ordering,seq)");
+        update(
+                c,
+                "CREATE TABLE IF NOT EXISTS catalog(topic TEXT PRIMARY KEY,policy TEXT NOT NULL DEFAULT 'FULL')");
+        update(
+                c,
+                "CREATE TABLE IF NOT EXISTS clients(topic TEXT,grp TEXT,instance TEXT,stamp BIGINT,PRIMARY KEY(topic,grp,instance))");
+        update(
+                c,
+                "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT,grp TEXT,action TEXT,worker TEXT,stamp BIGINT)");
+        update(c, "CREATE INDEX IF NOT EXISTS events_id ON events(id)");
+        update(
+                c,
+                "CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,topic TEXT,body TEXT,ordering TEXT,due INTEGER,sender TEXT,created BIGINT,headers TEXT)");
+        update(
+                c,
+                "CREATE VIEW IF NOT EXISTS outstanding AS SELECT q.id,q.topic,h.seq,q.grp,q.dead FROM queue q JOIN history h ON q.id=h.id");
+        update(c, "INSERT OR IGNORE INTO catalog(topic) SELECT DISTINCT topic FROM sub");
+        update(
+                c,
+                "INSERT OR IGNORE INTO history(id,topic,body,ordering,due,created) SELECT id,topic,body,ordering,due,0 FROM queue ORDER BY seq");
+    }
+
+    /** 0.1 及更早版本创建的 queue 表没有这两个列。 */
+    private static void addDeliveryFlags(Connection c) throws SQLException {
+        if (!hasColumn(c, "queue", "skipped")) {
+            update(c, "ALTER TABLE queue ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!hasColumn(c, "queue", "failure_type")) {
+            update(c, "ALTER TABLE queue ADD COLUMN failure_type TEXT");
+        }
+    }
+
+    /** 0.1 及更早版本创建的 history 表没有 headers 列。 */
+    private static void addHistoryHeaders(Connection c) throws SQLException {
+        if (!hasColumn(c, "history", "headers")) {
+            update(c, "ALTER TABLE history ADD COLUMN headers TEXT");
+        }
+    }
+
+    private static boolean hasColumn(Connection c, String table, String column)
+            throws SQLException {
+        try (Statement s = c.createStatement();
+             ResultSet r =
+                     s.executeQuery(
+                             "SELECT count(*) FROM pragma_table_info('"
+                                     + table
+                                     + "') WHERE name='"
+                                     + column
+                                     + "'")) {
+            return r.next() && r.getInt(1) > 0;
+        }
     }
 
     private static int update(Connection c, String sql, Object... args) throws SQLException {

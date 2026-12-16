@@ -1,23 +1,19 @@
 package com.ripple.api;
 
-import lombok.Builder;
-import lombok.Data;
-
 /**
  * @version 1.0 @Author cxs @Description
  * @date 2023/8/31
  */
-@Data
-@Builder
-public class ConsumerResult {
-
-    private boolean receiveLater;
-
+public record ConsumerResult(boolean receiveLater) {
     public static ConsumerResult fail() {
-        return ConsumerResult.builder().receiveLater(true).build();
+        return new ConsumerResult(true);
     }
 
     public static ConsumerResult success() {
-        return ConsumerResult.builder().receiveLater(false).build();
+        return new ConsumerResult(false);
+    }
+
+    public boolean isReceiveLater() {
+        return receiveLater;
     }
 }

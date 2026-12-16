@@ -120,6 +120,9 @@ Redis Pub/Sub 在提交后唤醒消费者，丢失通知时由轮询补偿。消
   唤醒，需要为长连接额外预留一个连接池槽位，断线时仍有轮询。ripple.enabled=false 关闭自动配置。
 - 手工运行 RippleWorker 时需自行管理执行线程。六参数构造器不启用自动续租，需要续租时传入 maxRetries 和
   ScheduledExecutorService。
+- 时间参数可通过 ripple.idle-poll-millis（默认 200）、ripple.heartbeat-seconds（10）、
+  ripple.purge-interval-seconds（60）和 ripple.shutdown-timeout-seconds（5）调整。非 Spring 场景使用
+  BrokerTiming 构造 DefaultBroker。
 
 ## 存储插件
 

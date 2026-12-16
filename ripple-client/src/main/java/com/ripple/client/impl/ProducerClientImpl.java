@@ -32,8 +32,6 @@ public final class ProducerClientImpl implements ProducerClient {
             record = record.header("tag", msg.getTags());
         }
         UUID id = broker.send(record);
-        SendResult result = new SendResult(true);
-        result.setMsgId(id.toString());
-        return result;
+        return new SendResult(true, id.toString());
     }
 }

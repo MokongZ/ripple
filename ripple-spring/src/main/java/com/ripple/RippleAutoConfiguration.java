@@ -12,6 +12,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 
+import java.time.Duration;
 import javax.sql.DataSource;
 
 @AutoConfiguration(
@@ -57,9 +58,20 @@ public class RippleAutoConfiguration {
                         env.getProperty("ripple.notifications", Boolean.class, false),
                         env.getProperty("ripple.retention-seconds", Long.class, 0L),
                         env.getProperty(
-                                "ripple.rule", RippleAdmin.Rule.class, RippleAdmin.Rule.FULL));
+                                "ripple.rule", RippleAdmin.Rule.class, RippleAdmin.Rule.FULL),
+                        timing(env));
         observers.orderedStream().forEach(broker::observe);
         return broker;
+    }
+
+    private static BrokerTiming timing(Environment env) {
+        return new BrokerTiming(
+                Duration.ofMillis(env.getProperty("ripple.idle-poll-millis", Long.class, 200L)),
+                Duration.ofSeconds(env.getProperty("ripple.heartbeat-seconds", Long.class, 10L)),
+                Duration.ofSeconds(
+                        env.getProperty("ripple.purge-interval-seconds", Long.class, 60L)),
+                Duration.ofSeconds(
+                        env.getProperty("ripple.shutdown-timeout-seconds", Long.class, 5L)));
     }
 
     @Bean
