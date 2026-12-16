@@ -9,6 +9,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.UUID;
 
@@ -46,6 +50,33 @@ class FileContractTest {
         FileStorage reopened = new FileStorage(file);
         assertFalse(reopened.ack(before));
         assertEquals(id, reopened.claim("restart", "g", Duration.ofSeconds(3)).orElseThrow().id());
+    }
+
+    @Test
+    void legacySchemaUpgrades(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("legacy.db");
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
+             Statement s = c.createStatement()) {
+            s.execute(
+                    "CREATE TABLE queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT,topic TEXT,grp TEXT,body TEXT,ordering TEXT,due INTEGER,available INTEGER,lease TEXT,attempts INTEGER DEFAULT 0,dead INTEGER DEFAULT 0,UNIQUE(id,grp))");
+            s.execute(
+                    "CREATE TABLE history(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,topic TEXT,body TEXT,ordering TEXT,due INTEGER,sender TEXT,created BIGINT)");
+            s.execute("CREATE TABLE sub(topic TEXT,grp TEXT,PRIMARY KEY(topic,grp))");
+        }
+        FileStorage store = new FileStorage(file);
+        store.subscribe("old", "g");
+        store.append(new Message("old", "saved").header("k", "v"));
+        StorageEngine.Delivery delivery =
+                store.claim("old", "g", Duration.ofSeconds(3)).orElseThrow();
+        assertEquals("v", delivery.message().headers().get("k"));
+        assertTrue(store.ack(delivery));
+        new FileStorage(file);
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
+             Statement s = c.createStatement();
+             ResultSet r = s.executeQuery("PRAGMA user_version")) {
+            assertTrue(r.next());
+            assertEquals(3, r.getInt(1));
+        }
     }
 
     @Test
