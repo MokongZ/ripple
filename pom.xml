@@ -1,0 +1,30 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.5.7</version>
+        <relativePath />
+    </parent>
+    <groupId>com.ripple</groupId>
+    <artifactId>ripplemq</artifactId>
+    <name>RippleMQ</name>
+    <version>0.2.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+    <properties>
+        <java.version>17</java.version>
+    </properties>
+    <modules>
+        <module>ripple-storage-tck</module>
+        <module>ripple-client</module>
+        <module>ripple-storage-jdbc</module>
+        <module>ripple-spi</module>
+        <module>ripple-api</module>
+        <module>ripple-spring</module>
+        <module>ripple-example</module>
+        <module>ripple-storage-file</module>
+        <module>ripple-core</module>
+        <module>ripple-storage-postgresql</module>
+        <module>ripple-spring-boot-starter</module>
+    </modules>
+</project>

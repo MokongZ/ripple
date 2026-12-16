@@ -1,0 +1,153 @@
+package com.ripple;
+
+import java.sql.*;
+import java.time.Instant;
+import java.util.*;
+
+/** Common administration over normalized SQL views. */
+public abstract class JdbcAdmin implements RippleAdmin {
+    protected interface Work<T> { T run(Connection c) throws SQLException; }
+    protected abstract <T> T transaction(Work<T> work);
+    private interface Row<T> { T read(ResultSet r) throws SQLException; }
+    private final String prefix, subs;
+
+    protected JdbcAdmin(String prefix, String subs) {
+        this.prefix=prefix;
+        this.subs=subs;
+    }
+
+    protected abstract Object idParameter(UUID id);
+    protected abstract void lock(Connection c) throws SQLException;
+    protected abstract int resetLocked(Connection c,String topic,String group,long from) throws SQLException;
+
+    private String sql(String query) {
+        return query.replace("#sub",subs).replace("#",prefix);
+    }
+
+    private static void bind(PreparedStatement s,Object... args) throws SQLException {
+        for (int i=0;i<args.length;i++) s.setObject(i+1,args[i]);
+    }
+
+    protected final int update(Connection c,String query,Object... args) throws SQLException {
+        try (var s=c.prepareStatement(sql(query))) {
+            bind(s,args);
+            return s.executeUpdate();
+        }
+    }
+
+    private <T> List<T> list(String query,Row<T> mapper,Object... args) {
+        return transaction(c -> {
+            try (var s=c.prepareStatement(sql(query))) {
+                bind(s,args);
+                var result=new ArrayList<T>();
+                try (var r=s.executeQuery()) { while(r.next()) result.add(mapper.read(r)); }
+                return result;
+            }
+        });
+    }
+
+    public void createTopic(String topic) {
+        if(topic.isBlank()) throw new IllegalArgumentException();
+        transaction(c->update(c,"INSERT INTO #catalog(topic) VALUES (?) ON CONFLICT DO NOTHING",topic));
+    }
+
+    public void rule(String topic,Rule rule) {
+        if(transaction(c->update(c,"UPDATE #catalog SET policy=? WHERE topic=?",rule.name(),topic))==0)
+            throw new IllegalArgumentException("Unknown topic");
+    }
+
+    public List<Topic> topics() {
+        return list("""
+            SELECT c.topic,count(h.id),min(h.seq),max(h.seq),c.policy FROM #catalog c
+            LEFT JOIN #history h ON h.topic=c.topic GROUP BY c.topic,c.policy ORDER BY 2 DESC,1
+            """,r->new Topic(r.getString(1),r.getLong(2),r.getLong(3),r.getLong(4),Rule.valueOf(r.getString(5))));
+    }
+
+    public List<Group> groups(String topic) {
+        return list("""
+            SELECT s.grp,count(p.id),min(p.seq),sum(CASE WHEN p.dead THEN 1 ELSE 0 END)
+            FROM #sub s LEFT JOIN #outstanding p ON s.topic=p.topic AND s.grp=p.grp
+            WHERE s.topic=? GROUP BY s.grp ORDER BY s.grp
+            """,r->new Group(r.getString(1),r.getLong(2),r.getLong(3),r.getLong(4)),topic);
+    }
+
+    public boolean deleteGroup(String topic,String group) {
+        return transaction(c->{
+            lock(c);
+            int n=update(c,"DELETE FROM #sub WHERE topic=? AND grp=? AND NOT EXISTS (SELECT 1 FROM #outstanding WHERE topic=? AND grp=?)",
+                    topic,group,topic,group);
+            if(n>0) update(c,"DELETE FROM #clients WHERE topic=? AND grp=?",topic,group);
+            return n>0;
+        });
+    }
+
+    public boolean deleteTopic(String topic) {
+        return transaction(c->{
+            lock(c);
+            return update(c,"DELETE FROM #catalog WHERE topic=? AND NOT EXISTS (SELECT 1 FROM #sub WHERE topic=?) AND NOT EXISTS (SELECT 1 FROM #history WHERE topic=?)",topic,topic,topic)>0;
+        });
+    }
+
+    private Entry entry(ResultSet r) throws SQLException {
+        var m=new Message(r.getString("topic"),r.getString("body"),r.getString("ordering"),
+                r.getObject("due")==null?null:Instant.ofEpochMilli(r.getLong("due")),Message.decode(r.getString("headers")));
+        return new Entry(r.getLong("seq"),UUID.fromString(r.getString("id")),m,r.getString("sender"),
+                Instant.ofEpochMilli(r.getLong("created")));
+    }
+
+    public List<Entry> messages(String topic,long from,int limit) {
+        if(limit<1 || limit>1000) throw new IllegalArgumentException("Limit 1..1000");
+        return list("SELECT * FROM #history WHERE topic=? AND seq>=? ORDER BY seq LIMIT ?",this::entry,topic,from,limit);
+    }
+
+    public Optional<Entry> find(UUID id) {
+        return list("SELECT * FROM #history WHERE id=?",this::entry,idParameter(id)).stream().findFirst();
+    }
+
+    public int resetTopic(String topic,long from) {
+        if(from<0) throw new IllegalArgumentException("Negative offset");
+        return transaction(c->{
+            lock(c);
+            var groups=new ArrayList<String>();
+            try(var s=c.prepareStatement(sql("SELECT grp FROM #sub WHERE topic=?"))) {
+                bind(s,topic);
+                try(var r=s.executeQuery()) { while(r.next()) groups.add(r.getString(1)); }
+            }
+            int n=0;
+            for(String group:groups) n+=resetLocked(c,topic,group,from);
+            return n;
+        });
+    }
+
+    public int reset(String topic,String group,long from) {
+        if(from<0) throw new IllegalArgumentException("Negative offset");
+        return transaction(c->{
+            lock(c);
+            try(var s=c.prepareStatement(sql("SELECT 1 FROM #sub WHERE topic=? AND grp=?"))) {
+                bind(s,topic,group);
+                try(var r=s.executeQuery()) { if(!r.next()) throw new IllegalArgumentException("Unknown group"); }
+            }
+            return resetLocked(c,topic,group,from);
+        });
+    }
+
+    public List<Trace> trace(UUID id) {
+        return list("SELECT grp,action,worker,stamp FROM #events WHERE id=? ORDER BY seq",
+                r->new Trace(r.getString(1),r.getString(2),r.getString(3),Instant.ofEpochMilli(r.getLong(4))),id.toString());
+    }
+
+    public void record(StorageEngine.Delivery d,String action) {
+        transaction(c->update(c,"INSERT INTO #events(id,grp,action,worker,stamp) VALUES(?,?,?,?,?)",
+                d.id().toString(),d.group(),action,Thread.currentThread().getName(),System.currentTimeMillis()));
+    }
+
+    public void heartbeat(String topic,String group,String instance) {
+        transaction(c->update(c,"INSERT INTO #clients VALUES(?,?,?,?) ON CONFLICT(topic,grp,instance) DO UPDATE SET stamp=excluded.stamp",
+                topic,group,instance,System.currentTimeMillis()));
+    }
+
+    public List<Client> clients(Instant since) {
+        return list("SELECT * FROM #clients WHERE stamp>=?",r->new Client(r.getString(1),r.getString(2),
+                r.getString(3),Instant.ofEpochMilli(r.getLong(4))),since.toEpochMilli());
+    }
+}
