@@ -4,11 +4,9 @@ import lombok.Builder;
 import lombok.Data;
 
 /**
- * @version 1.0
- * @Author cxs
- * @Description
+ * @version 1.0 @Author cxs @Description
  * @date 2023/9/2
- **/
+ */
 @Data
 @Builder
 public class MonitorClient {

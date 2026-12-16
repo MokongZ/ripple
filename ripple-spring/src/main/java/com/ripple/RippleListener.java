@@ -5,20 +5,38 @@ import java.lang.annotation.*;
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)
 public @interface RippleListener {
-    enum FailurePolicy { BLOCK, SKIP }
     FailurePolicy failurePolicy() default FailurePolicy.BLOCK;
+
     boolean strictSequence() default false;
+
     boolean transactional() default false;
+
     long[] retryIntervalsMillis() default {};
+
     boolean broadcast() default false;
+
     String tag() default "";
+
     String topic();
+
     String group();
+
     int concurrency() default 1;
+
     RetryPolicy.Mode retryMode() default RetryPolicy.Mode.BACKOFF;
+
     int maxRetries() default 3;
+
     long retryMillis() default 1000;
+
     int retryMultiplier() default 1;
+
     long maxRetryMillis() default Long.MAX_VALUE;
+
     long leaseMillis() default 30000;
+
+    enum FailurePolicy {
+        BLOCK,
+        SKIP
+    }
 }

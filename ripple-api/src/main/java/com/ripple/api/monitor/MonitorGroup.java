@@ -6,11 +6,9 @@ import lombok.Data;
 import java.util.List;
 
 /**
- * @version 1.0
- * @Author cxs
- * @Description
+ * @version 1.0 @Author cxs @Description
  * @date 2023/9/2
- **/
+ */
 @Data
 @Builder
 public class MonitorGroup {
@@ -23,9 +21,7 @@ public class MonitorGroup {
 
     Long minOffset;
 
-    /**
-     * 积压
-     */
+    /** 积压 */
     Long stock;
 
     List<MonitorClient> clients;

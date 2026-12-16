@@ -1,44 +1,50 @@
 package demo;
 
-import java.util.ArrayList;
-import org.springframework.context.ConfigurableApplicationContext;
-
 import com.ripple.*;
-import java.time.Duration;
-import java.util.concurrent.*;
+
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.ConfigurableApplicationContext;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.concurrent.*;
 
 @SpringBootApplication
 public class PostgresDemo {
     private final BlockingQueue<String> results = new LinkedBlockingQueue<>();
 
-    @RippleListener(topic="smoke",group="sample",concurrency=2)
-    public void receive(String body) { results.add(body); }
-
     public static void main(String[] args) throws Exception {
-        try (ConfigurableApplicationContext context = SpringApplication.run(PostgresDemo.class,args)) {
+        try (ConfigurableApplicationContext context =
+                SpringApplication.run(PostgresDemo.class, args)) {
             RippleTemplate template = context.getBean(RippleTemplate.class);
             BlockingQueue<String> results = context.getBean(PostgresDemo.class).results;
-            template.send("smoke","normal");
-            template.sendOrderly("smoke","key","first");
-            template.sendOrderly("smoke","key","second");
-            template.sendDelayed("smoke","delayed", Duration.ofMillis(500));
+            template.send("smoke", "normal");
+            template.sendOrderly("smoke", "key", "first");
+            template.sendOrderly("smoke", "key", "second");
+            template.sendDelayed("smoke", "delayed", Duration.ofMillis(500));
             ArrayList<String> bodies = new java.util.ArrayList<String>();
-            for (int i=0;i<4;i++) {
-                bodies.add(results.poll(3,TimeUnit.SECONDS));
+            for (int i = 0; i < 4; i++) {
+                bodies.add(results.poll(3, TimeUnit.SECONDS));
             }
-            if (!bodies.containsAll(java.util.List.of("normal","first","second","delayed"))
-                    || bodies.indexOf("first")>=bodies.indexOf("second")) {
+            if (!bodies.containsAll(java.util.List.of("normal", "first", "second", "delayed"))
+                    || bodies.indexOf("first") >= bodies.indexOf("second")) {
                 throw new IllegalStateException("Unexpected deliveries " + bodies);
             }
-            for (int i=0;i<100 && template.storage().pending("smoke","sample",false)>0;i++) {
+            for (int i = 0;
+                    i < 100 && template.storage().pending("smoke", "sample", false) > 0;
+                    i++) {
                 Thread.sleep(20);
             }
-            if (template.storage().pending("smoke","sample",false)!=0) {
+            if (template.storage().pending("smoke", "sample", false) != 0) {
                 throw new IllegalStateException("ACK incomplete");
             }
             System.out.println("PostgreSQL smoke passed " + bodies);
         }
+    }
+
+    @RippleListener(topic = "smoke", group = "sample", concurrency = 2)
+    public void receive(String body) {
+        results.add(body);
     }
 }

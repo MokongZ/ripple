@@ -4,7 +4,7 @@
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
         <version>3.5.7</version>
-        <relativePath />
+        <relativePath/>
     </parent>
     <groupId>com.ripple</groupId>
     <artifactId>ripplemq</artifactId>
@@ -48,7 +48,9 @@
                 <executions>
                     <execution>
                         <phase>validate</phase>
-                        <goals><goal>check</goal></goals>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
                     </execution>
                 </executions>
             </plugin>

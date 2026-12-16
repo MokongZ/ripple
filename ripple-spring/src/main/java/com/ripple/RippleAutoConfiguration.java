@@ -1,7 +1,7 @@
 package com.ripple;
 
-import javax.sql.DataSource;
 import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
@@ -10,61 +10,89 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 
-@AutoConfiguration(afterName={"org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
-        "org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration"})
-@ConditionalOnProperty(name="ripple.enabled",matchIfMissing=true)
+import javax.sql.DataSource;
+
+@AutoConfiguration(
+        afterName = {
+                "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
+                "org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration"
+        })
+@ConditionalOnProperty(name = "ripple.enabled", matchIfMissing = true)
 public class RippleAutoConfiguration {
     private javax.sql.DataSource transactionSource;
-    javax.sql.DataSource transactionSource() { return transactionSource; }
+
+    javax.sql.DataSource transactionSource() {
+        return transactionSource;
+    }
 
     @Bean
     @ConditionalOnMissingBean
     StorageEngine rippleStorage(ApplicationContext application, Environment env) {
-        StorageProvider provider=StorageProvider.select(env.getProperty("ripple.storage.type",""));
-        return provider.open(new StorageContext(
-                key -> env.getProperty("ripple.storage."+provider.name()+"."+key,
-                        env.getProperty("ripple.storage."+key)),
-                type -> type==DataSource.class
-                        ? (transactionSource=new TransactionAwareDataSourceProxy(application.getBean(DataSource.class)))
-                        : application.getBean(type)));
+        StorageProvider provider =
+                StorageProvider.select(env.getProperty("ripple.storage.type", ""));
+        return provider.open(
+                new StorageContext(
+                        key ->
+                                env.getProperty(
+                                        "ripple.storage." + provider.name() + "." + key,
+                                        env.getProperty("ripple.storage." + key)),
+                        type ->
+                                type == DataSource.class
+                                        ? (transactionSource =
+                                        new TransactionAwareDataSourceProxy(
+                                                application.getBean(DataSource.class)))
+                                        : application.getBean(type)));
     }
 
     @Bean
-    DefaultBroker rippleBroker(StorageEngine storage, Environment env, ObjectProvider<RippleObserver> observers) {
-        DefaultBroker broker=new DefaultBroker(storage,env.getProperty("ripple.instance-id",""),
-                env.getProperty("ripple.max-message-bytes",Integer.class,4194304),
-                env.getProperty("ripple.notifications",Boolean.class,false),
-                env.getProperty("ripple.retention-seconds",Long.class,0L),
-                env.getProperty("ripple.rule",RippleAdmin.Rule.class,RippleAdmin.Rule.FULL));
+    DefaultBroker rippleBroker(
+            StorageEngine storage, Environment env, ObjectProvider<RippleObserver> observers) {
+        DefaultBroker broker =
+                new DefaultBroker(
+                        storage,
+                        env.getProperty("ripple.instance-id", ""),
+                        env.getProperty("ripple.max-message-bytes", Integer.class, 4194304),
+                        env.getProperty("ripple.notifications", Boolean.class, false),
+                        env.getProperty("ripple.retention-seconds", Long.class, 0L),
+                        env.getProperty(
+                                "ripple.rule", RippleAdmin.Rule.class, RippleAdmin.Rule.FULL));
         observers.orderedStream().forEach(broker::observe);
         return broker;
     }
 
     @Bean
     RippleClient rippleClient(DefaultBroker broker, Environment env) {
-        return new RippleClient(broker,env.getProperty("ripple.client.auto-create",Boolean.class,true),
-                env.getProperty("ripple.client.max-retries",Integer.class,3));
+        return new RippleClient(
+                broker,
+                env.getProperty("ripple.client.auto-create", Boolean.class, true),
+                env.getProperty("ripple.client.max-retries", Integer.class, 3));
     }
 
     @Bean
     @org.springframework.context.annotation.Lazy
     com.ripple.api.StreamAdmin streamAdmin(RippleClient client) {
-        return new StreamAdminImpl(client.broker(),client.autoCreate());
+        return new StreamAdminImpl(client.broker(), client.autoCreate());
     }
 
     @Bean
-    RippleTemplate rippleTemplate(DefaultBroker broker) { return new RippleTemplate(broker); }
+    RippleTemplate rippleTemplate(DefaultBroker broker) {
+        return new RippleTemplate(broker);
+    }
 
     @Bean
     RippleJson rippleJson(ObjectProvider<ObjectMapper> mapper) {
-        return new RippleJson(mapper.getIfAvailable(() -> new ObjectMapper().findAndRegisterModules()));
+        return new RippleJson(
+                mapper.getIfAvailable(() -> new ObjectMapper().findAndRegisterModules()));
     }
 
     @Bean
-    RippleListeners rippleListeners(ApplicationContext context, DefaultBroker broker, RippleJson json) {
-        return new RippleListeners(context,broker,json);
+    RippleListeners rippleListeners(
+            ApplicationContext context, DefaultBroker broker, RippleJson json) {
+        return new RippleListeners(context, broker, json);
     }
 
     @Bean
-    RippleEventBridge rippleEventBridge(RippleTemplate template) { return new RippleEventBridge(template); }
+    RippleEventBridge rippleEventBridge(RippleTemplate template) {
+        return new RippleEventBridge(template);
+    }
 }
