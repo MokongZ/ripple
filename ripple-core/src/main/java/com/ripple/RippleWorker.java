@@ -1,5 +1,8 @@
 package com.ripple;
 
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import java.time.Duration;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
@@ -31,8 +34,9 @@ public record RippleWorker(StorageEngine storage, String topic, String group,
 
     public RippleWorker {
         java.util.Objects.requireNonNull(handler);
-        if (lease.toMillis()<3 || policy==null || maxRetries<0)
+        if (lease.toMillis()<3 || policy==null || maxRetries<0) {
             throw new IllegalArgumentException("Invalid consumer policy");
+        }
     }
 
     private void trace(StorageEngine.Delivery delivery,String action) {
@@ -42,17 +46,22 @@ public record RippleWorker(StorageEngine storage, String topic, String group,
     }
 
     public boolean poll() {
-        var next = storage.claim(topic,group,lease);
-        if (next.isEmpty()) return false;
-        var d = next.get();
+        Optional<StorageEngine.Delivery> next = storage.claim(topic,group,lease);
+        if (next.isEmpty()) {
+            return false;
+        }
+        StorageEngine.Delivery d = next.get();
         long start=System.nanoTime();
         long period=lease.toMillis()/3;
-        var done=new java.util.concurrent.atomic.AtomicBoolean();
-        var renew=scheduler==null?null:scheduler.scheduleWithFixedDelay(()->{
-            if(done.get()) return;
+        AtomicBoolean done=new java.util.concurrent.atomic.AtomicBoolean();
+        ScheduledFuture<?> renew=scheduler==null?null:scheduler.scheduleWithFixedDelay(()->{
+            if(done.get()) {
+                return;
+            }
             try {
-                if(!storage.renew(d,lease) && !done.get())
+                if(!storage.renew(d,lease) && !done.get()) {
                     observer.emit("RENEW_REJECTED",d.message(),group,d.id(),d.attempt(),start,null);
+                }
             } catch(RuntimeException failure) {
                 observer.emit("RENEW_ERROR",d.message(),group,d.id(),d.attempt(),start,failure);
                 LOG.log(System.Logger.Level.WARNING,"Renew failed "+d.id(),failure);
@@ -60,16 +69,18 @@ public record RippleWorker(StorageEngine storage, String topic, String group,
         },period,period,TimeUnit.MILLISECONDS);
         ScheduledFuture<?> timeout=null;
         try {
-            if(scheduler!=null) timeout=scheduler.schedule(()->{
-                if(done.get()) return;
+            if(scheduler!=null) { timeout=scheduler.schedule(()->{
+                if(done.get()) {
+                    return;
+                }
                 LOG.log(System.Logger.Level.WARNING,"Consumption timeout "+topic+" "+group+" "+d.id());
                 report(d,"TIMEOUT",start,null);
-            },lease.toMillis(),TimeUnit.MILLISECONDS);
+            },lease.toMillis(),TimeUnit.MILLISECONDS); }
             report(d,"START",start,null);
             RuntimeException error=null;
             try { handler.accept(d); }
             catch(RuntimeException failure) { error=failure; }
-            var options=handler instanceof DeliveryHandler h ? h : null;
+            DeliveryHandler options=handler instanceof DeliveryHandler h ? h : null;
             boolean terminal=error instanceof UnprocessableMessageException || d.attempt()>maxRetries;
             String action=error==null?"ACK":!terminal?"RETRY":
                     options!=null && options.skipOnFailure()?"SKIP":"DEAD";
@@ -90,13 +101,19 @@ public record RippleWorker(StorageEngine storage, String topic, String group,
                 report(d,"LEASE_LOST",start,error);
                 throw new IllegalStateException(action+" lease expired for "+d.id(),error);
             }
-            if(error!=null) LOG.log(System.Logger.Level.WARNING,action+" "+d.id()+" "+error.getClass().getName());
+            if(error!=null) {
+                LOG.log(System.Logger.Level.WARNING,action+" "+d.id()+" "+error.getClass().getName());
+            }
             report(d,action,start,error);
             return true;
         } finally {
             done.set(true);
-            if(timeout!=null) timeout.cancel(false);
-            if(renew!=null) renew.cancel(false);
+            if(timeout!=null) {
+                timeout.cancel(false);
+            }
+            if(renew!=null) {
+                renew.cancel(false);
+            }
         }
     }
 
@@ -114,7 +131,9 @@ public record RippleWorker(StorageEngine storage, String topic, String group,
     public void run(Semaphore wake, java.util.function.BooleanSupplier active) {
         while (active.getAsBoolean() && !Thread.currentThread().isInterrupted()) {
             try {
-                if (poll()) continue;
+                if (poll()) {
+                    continue;
+                }
             } catch (RuntimeException failure) {
                 LOG.log(System.Logger.Level.ERROR,"Polling failed",failure);
             }

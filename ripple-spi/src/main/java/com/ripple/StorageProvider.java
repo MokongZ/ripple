@@ -17,13 +17,17 @@ public interface StorageProvider {
 
     static StorageProvider select(String type) {
         Map<String,StorageProvider> options = new TreeMap<>();
-        for (var provider : ServiceLoader.load(StorageProvider.class)) {
-            if (options.putIfAbsent(provider.name(), provider) != null)
+        for (StorageProvider provider : ServiceLoader.load(StorageProvider.class)) {
+            if (options.putIfAbsent(provider.name(), provider) != null) {
                 throw new IllegalStateException("Duplicate RippleMQ provider " + provider.name());
+            }
         }
-        if (type.isBlank() && options.size() == 1) return options.values().iterator().next();
-        if (!options.containsKey(type))
+        if (type.isBlank() && options.size() == 1) {
+            return options.values().iterator().next();
+        }
+        if (!options.containsKey(type)) {
             throw new IllegalStateException("Set ripple.storage.type to one of " + options.keySet());
+        }
         return options.get(type);
     }
 }

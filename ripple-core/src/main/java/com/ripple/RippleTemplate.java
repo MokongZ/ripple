@@ -21,7 +21,7 @@ public record RippleTemplate(DefaultBroker broker) {
     }
 
     public CompletableFuture<List<UUID>> sendBatchAsync(List<Message> messages, Executor executor) {
-        var snapshot=List.copyOf(messages);
+        List<Message> snapshot=List.copyOf(messages);
         return CompletableFuture.supplyAsync(() -> sendBatch(snapshot),executor);
     }
 
@@ -46,7 +46,9 @@ public record RippleTemplate(DefaultBroker broker) {
     }
 
     public UUID sendDelayed(String topic, String body, java.time.Duration delay) {
-        if (delay.isNegative()) throw new IllegalArgumentException("Negative delay");
+        if (delay.isNegative()) {
+            throw new IllegalArgumentException("Negative delay");
+        }
         return send(new Message(topic,body).at(java.time.Instant.now().plus(delay)));
     }
 }

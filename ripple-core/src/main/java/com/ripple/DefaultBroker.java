@@ -22,7 +22,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     private AutoCloseable listener;
     private final List<RippleObserver> observers=new CopyOnWriteArrayList<>();
     private final RippleObserver events=event -> {
-        for(var observer:observers) {
+        for(RippleObserver observer:observers) {
             try { observer.onEvent(event); }
             catch(RuntimeException failure) {
                 LOG.log(System.Logger.Level.WARNING,"Observer failed: "+failure.getClass().getName());
@@ -51,7 +51,9 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         this.rule=Objects.requireNonNull(rule);
         this.storage=Objects.requireNonNull(storage);
         this.instance=Objects.requireNonNull(instance);
-        if(maxBytes<=0 || retention<0) throw new IllegalArgumentException("Invalid broker limits");
+        if(maxBytes<=0 || retention<0) {
+            throw new IllegalArgumentException("Invalid broker limits");
+        }
         this.maxBytes=maxBytes;
         this.notifications=notifications;
         this.retention=retention;
@@ -69,41 +71,52 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
             events.emit("APPEND",message,"",id,0,start,null);
             return id;
         } catch(RuntimeException failure) {
-            if(message!=null) events.emit("APPEND_ERROR",message,"",null,0,start,failure);
+            if(message!=null) {
+                events.emit("APPEND_ERROR",message,"",null,0,start,failure);
+            }
             throw failure;
         }
     }
 
     public List<UUID> sendBatch(List<Message> input) {
-        var batch=List.copyOf(input);
-        if(batch.isEmpty()) throw new IllegalArgumentException("Empty batch");
+        List<Message> batch=List.copyOf(input);
+        if(batch.isEmpty()) {
+            throw new IllegalArgumentException("Empty batch");
+        }
         long start=System.nanoTime();
         try {
             batch.forEach(this::validateWrite);
-            var ids=storage.appendBatch(batch);
-            for(int i=0;i<batch.size();i++)
+            List<UUID> ids=storage.appendBatch(batch);
+            for(int i=0;i<batch.size();i++) {
                 events.emit("APPEND",batch.get(i),"",ids.get(i),0,start,null);
+            }
             return ids;
         } catch(RuntimeException failure) {
-            for(var m:batch) events.emit("APPEND_ERROR",m,"",null,0,start,failure);
+            for(Message m:batch) {
+                events.emit("APPEND_ERROR",m,"",null,0,start,failure);
+            }
             throw failure;
         }
     }
 
     private void validateWrite(Message message) {
         checkWrite();
-        if(message.payload().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>maxBytes)
+        if(message.payload().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>maxBytes) {
             throw new IllegalArgumentException("Payload exceeds "+maxBytes+" bytes");
+        }
     }
 
     void checkWrite() {
-        if(rule==RippleAdmin.Rule.READ || rule==RippleAdmin.Rule.DENY)
+        if(rule==RippleAdmin.Rule.READ || rule==RippleAdmin.Rule.DENY) {
             throw new IllegalStateException("Broker write disabled");
-        if(closed) throw new IllegalStateException("Broker closed");
+        }
+        if(closed) {
+            throw new IllegalStateException("Broker closed");
+        }
     }
 
     public Set<String> getSubGroups() {
-        var groups=new HashSet<String>();
+        HashSet<String> groups=new HashSet<String>();
         clients.values().forEach(client->groups.add(client.group));
         return Set.copyOf(groups);
     }
@@ -114,15 +127,19 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     }
 
     @Override public synchronized void start() {
-        if(closed) throw new IllegalStateException("Broker closed");
-        if(started) return;
+        if(closed) {
+            throw new IllegalStateException("Broker closed");
+        }
+        if(started) {
+            return;
+        }
         timers=new ScheduledThreadPoolExecutor(2,new NamedThreadFactory("ripple-lease"));
         timers.setRemoveOnCancelPolicy(true);
         maintenance=Executors.newSingleThreadScheduledExecutor(new NamedThreadFactory("ripple-maintenance"));
         maintenance.scheduleWithFixedDelay(() -> clients.values().forEach(client->guarded(client::renew)),
                 10,10,TimeUnit.SECONDS);
-        if(retention>0) maintenance.scheduleWithFixedDelay(
-                ()->guarded(()->storage.purge(Instant.now().minusSeconds(retention))),1,60,TimeUnit.SECONDS);
+        if(retention>0) { maintenance.scheduleWithFixedDelay(
+                ()->guarded(()->storage.purge(Instant.now().minusSeconds(retention))),1,60,TimeUnit.SECONDS); }
         started=true;
     }
 
@@ -137,16 +154,20 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
 
     public synchronized Subscription subscribe(String topic,String group,GroupType mode,int threads,
             Duration lease,RetryPolicy policy,int retries, Consumer<StorageEngine.Delivery> handler) {
-        if(threads<1 || group.isBlank() || topic.isBlank()) throw new IllegalArgumentException("Invalid subscription");
-        if(rule==RippleAdmin.Rule.WRITE || rule==RippleAdmin.Rule.DENY)
+        if(threads<1 || group.isBlank() || topic.isBlank()) {
+            throw new IllegalArgumentException("Invalid subscription");
+        }
+        if(rule==RippleAdmin.Rule.WRITE || rule==RippleAdmin.Rule.DENY) {
             throw new IllegalStateException("Broker read disabled");
+        }
         start();
         String key=groupKey(group,mode);
-        var worker=new RippleWorker(storage,topic,key,lease,policy,handler,retries,timers,events);
+        RippleWorker worker=new RippleWorker(storage,topic,key,lease,policy,handler,retries,timers,events);
         storage.subscribe(topic,key);
-        if(notifications && listener==null)
+        if(notifications && listener==null) {
             listener=storage.listen(()->clients.values().forEach(Subscription::wake));
-        var client=new Subscription(worker,threads);
+        }
+        DefaultBroker.Subscription client=new Subscription(worker,threads);
         clients.put(client.id,client);
         try {
             guarded(client::renew);
@@ -176,7 +197,9 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         public boolean isRunning() { return running; }
 
         private void launch() {
-            for(var signal:signals) pool.execute(()->worker.run(signal,()->running));
+            for(Semaphore signal:signals) {
+                pool.execute(()->worker.run(signal,()->running));
+            }
         }
 
         private void renew() {
@@ -184,11 +207,13 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         }
 
         private void wake() {
-            signals.forEach(s->{ if(s.availablePermits()==0) s.release(); });
+            signals.forEach(s->{ if(s.availablePermits()==0) { s.release(); } });
         }
 
         private synchronized void quiesce() {
-            if(!running) return;
+            if(!running) {
+                return;
+            }
             running=false;
             clients.remove(id);
             wake();
@@ -202,8 +227,9 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
 
         private void drain(long deadline) {
             try {
-                if(!pool.awaitTermination(Math.max(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS))
+                if(!pool.awaitTermination(Math.max(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS)) {
                     pool.shutdownNow();
+                }
             } catch(InterruptedException e) {
                 pool.shutdownNow();
                 Thread.currentThread().interrupt();
@@ -212,10 +238,12 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     }
 
     @Override public synchronized void stop() {
-        if(!started) return;
+        if(!started) {
+            return;
+        }
         started=false;
         maintenance.shutdownNow();
-        var active=List.copyOf(clients.values());
+        List<DefaultBroker.Subscription> active=List.copyOf(clients.values());
         active.forEach(Subscription::quiesce);
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
         active.forEach(client -> client.drain(deadline));

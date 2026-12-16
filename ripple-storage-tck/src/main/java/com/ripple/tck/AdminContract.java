@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public final class AdminContract {
     public static void check(StorageEngine s) {
-        var admin=s.admin();
+        RippleAdmin admin=s.admin();
         String topic="news";
         String a=RippleAdmin.broadcast("all","A"), b=RippleAdmin.broadcast("all","B");
         admin.createTopic(topic);
@@ -19,27 +19,29 @@ public final class AdminContract {
         admin.rule(topic,RippleAdmin.Rule.READ);
         assertThrows(IllegalStateException.class,()->s.append(new Message(topic,"no")));
         admin.rule(topic,RippleAdmin.Rule.WRITE);
-        var id=s.append(new Message(topic,"one").header("tag","订单&=+").ordered("key"));
-        var tail=s.append(new Message(topic,"two"));
-        var lease=Duration.ofSeconds(5);
+        UUID id=s.append(new Message(topic,"one").header("tag","订单&=+").ordered("key"));
+        UUID tail=s.append(new Message(topic,"two"));
+        Duration lease=Duration.ofSeconds(5);
         assertTrue(s.claim(topic,a,lease).isEmpty());
         admin.rule(topic,RippleAdmin.Rule.FULL);
-        var entry=admin.find(id).orElseThrow();
+        RippleAdmin.Entry entry=admin.find(id).orElseThrow();
         assertEquals(Thread.currentThread().getName(),entry.sender());
         assertEquals("订单&=+",entry.message().headers().get("tag"));
         assertEquals(2,admin.messages(topic,entry.offset(),10).size());
         assertEquals(2,admin.groups(topic).size());
         assertTrue(admin.groups(topic).stream().allMatch(g->g.backlog()==2 && g.nextOffset()==entry.offset()));
         assertFalse(admin.deleteGroup(topic,a));
-        var d=s.claim(topic,b,lease).orElseThrow();
+        StorageEngine.Delivery d=s.claim(topic,b,lease).orElseThrow();
         assertEquals(entry.offset(),d.offset());
         assertEquals("订单&=+",d.message().headers().get("tag"));
         assertThrows(IllegalStateException.class,()->admin.resetTopic(topic,0));
         assertThrows(IllegalStateException.class,()->admin.reset(topic,b,0));
         assertTrue(s.ack(d));
-        var seen=new ArrayList<UUID>();
-        var worker=new RippleWorker(s,topic,a,lease,Duration.ZERO,m->{
-            if(m.id().equals(id)) assertEquals(entry.offset(),m.offset());
+        ArrayList<UUID> seen=new ArrayList<UUID>();
+        RippleWorker worker=new RippleWorker(s,topic,a,lease,Duration.ZERO,m->{
+            if(m.id().equals(id)) {
+                assertEquals(entry.offset(),m.offset());
+            }
             seen.add(m.id());
         });
         assertTrue(worker.poll());

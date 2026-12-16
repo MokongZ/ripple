@@ -40,7 +40,7 @@ public void process(Order event) {
 注入 RippleTemplate 和 RippleJson，在监听器启动后发送消息。每个主题保持一致的载荷格式。String 参数收到原文，其他业务类型通过 Jackson 反序列化。接收 StorageEngine.Delivery 可获取消息 ID、尝试次数和原文。
 
 ```java
-var message = json.message("orders", order);
+Message message = json.message("orders", order);
 template.send(message);
 template.send(message.ordered("42"));
 template.send(message.at(Instant.now().plusSeconds(30)));
@@ -123,14 +123,14 @@ public void onPrice(String payload) { /* 刷新本机缓存 */ }
 
 ```java
 RippleAdmin admin = template.storage().admin();
-var ranking = admin.topics();
-var progress = admin.groups("prices");
-var page = admin.messages("prices", 0, 50);
-var clients = admin.clients(Instant.now().minusSeconds(30));
+List<RippleAdmin.Topic> ranking = admin.topics();
+List<RippleAdmin.Group> progress = admin.groups("prices");
+List<RippleAdmin.Entry> page = admin.messages("prices", 0, 50);
+List<RippleAdmin.Client> clients = admin.clients(Instant.now().minusSeconds(30));
 if (!page.isEmpty()) {
-    var id = page.get(0).id();
-    var original = admin.find(id);
-    var attempts = admin.trace(id);
+    UUID id = page.get(0).id();
+    Optional<RippleAdmin.Entry> original = admin.find(id);
+    List<RippleAdmin.Trace> attempts = admin.trace(id);
 }
 ```
 
@@ -154,7 +154,7 @@ if (!page.isEmpty()) {
 以下 API 使用 RippleTemplate。一个批次内所有消息共同提交或回滚。返回的 ID 与输入顺序一致，消费顺序只对同主题同排序键保证。
 
 ```java
-var ids = template.sendBatch(List.of(
+List<UUID> ids = template.sendBatch(List.of(
     new Message("orders", "created").ordered("42"),
     new Message("orders", "timeout").ordered("42").at(Instant.now().plusSeconds(1800))
 ));

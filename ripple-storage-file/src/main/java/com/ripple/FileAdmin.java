@@ -14,12 +14,14 @@ abstract class FileAdmin extends JdbcAdmin {
 
     protected int resetLocked(Connection c,String topic,String group,long from) throws SQLException {
         String target="queue WHERE grp=? AND topic=?";
-        try(var s=c.prepareStatement("SELECT 1 FROM "+target+" AND lease IS NOT NULL AND available>?")) {
+        try(PreparedStatement s=c.prepareStatement("SELECT 1 FROM "+target+" AND lease IS NOT NULL AND available>?")) {
             s.setString(1,group);
             s.setString(2,topic);
                 s.setLong(3,System.currentTimeMillis());
-            try(var r=s.executeQuery()) {
-                if(r.next()) throw new IllegalStateException("Active deliveries");
+            try(ResultSet r=s.executeQuery()) {
+                if(r.next()) {
+                    throw new IllegalStateException("Active deliveries");
+                }
             }
         }
         update(c,"DELETE FROM "+target,group,topic);

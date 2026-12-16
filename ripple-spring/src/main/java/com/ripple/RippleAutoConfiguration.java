@@ -31,7 +31,7 @@ public class RippleAutoConfiguration {
 
     @Bean
     DefaultBroker rippleBroker(StorageEngine storage, Environment env, ObjectProvider<RippleObserver> observers) {
-        var broker=new DefaultBroker(storage,env.getProperty("ripple.instance-id",""),
+        DefaultBroker broker=new DefaultBroker(storage,env.getProperty("ripple.instance-id",""),
                 env.getProperty("ripple.max-message-bytes",Integer.class,4194304),
                 env.getProperty("ripple.notifications",Boolean.class,false),
                 env.getProperty("ripple.retention-seconds",Long.class,0L),

@@ -9,7 +9,7 @@ abstract class MysqlAdmin extends JdbcAdmin {
     protected Object idParameter(UUID id) { return id.toString(); }
 
     protected void lock(Connection c) throws SQLException {
-        try(var s=c.createStatement(); var rows=s.executeQuery("SELECT topic FROM ripple_catalog ORDER BY topic FOR UPDATE")) {
+        try(Statement s=c.createStatement(); ResultSet rows=s.executeQuery("SELECT topic FROM ripple_catalog ORDER BY topic FOR UPDATE")) {
             while(rows.next()) { /* lock until commit */ }
         }
     }
@@ -24,12 +24,14 @@ abstract class MysqlAdmin extends JdbcAdmin {
 
     protected int resetLocked(Connection c,String topic,String group,long from) throws SQLException {
         String target="ripple_queue WHERE grp=? AND topic=?";
-        try(var s=c.prepareStatement("SELECT 1 FROM "+target+" AND lease IS NOT NULL AND available>? FOR UPDATE")) {
+        try(PreparedStatement s=c.prepareStatement("SELECT 1 FROM "+target+" AND lease IS NOT NULL AND available>? FOR UPDATE")) {
             s.setString(1,group);
             s.setString(2,topic);
             s.setLong(3,System.currentTimeMillis());
-            try(var r=s.executeQuery()) {
-                if(r.next()) throw new IllegalStateException("Active deliveries");
+            try(ResultSet r=s.executeQuery()) {
+                if(r.next()) {
+                    throw new IllegalStateException("Active deliveries");
+                }
             }
         }
         update(c,"DELETE FROM "+target,group,topic);

@@ -20,9 +20,9 @@ public final class FileStorage implements StorageEngine {
                   UNIQUE(id,grp))
                 """);
             for(String field:List.of("skipped","failure_type")) {
-                try(var stmt=c.createStatement(); var r=stmt.executeQuery("SELECT count(*) FROM pragma_table_info('queue') WHERE name='"+field+"'")) {
-                    if(r.next() && r.getInt(1)==0) update(c,"ALTER TABLE queue ADD COLUMN "+field+
-                            (field.equals("skipped")?" INTEGER NOT NULL DEFAULT 0":" TEXT"));
+                try(Statement stmt=c.createStatement(); ResultSet r=stmt.executeQuery("SELECT count(*) FROM pragma_table_info('queue') WHERE name='"+field+"'")) {
+                    if(r.next() && r.getInt(1)==0) { update(c,"ALTER TABLE queue ADD COLUMN "+field+
+                            (field.equals("skipped")?" INTEGER NOT NULL DEFAULT 0":" TEXT")); }
                 }
             }
             update(c, "CREATE INDEX IF NOT EXISTS q_ready ON queue(topic,grp,ordering,seq)");
@@ -31,8 +31,10 @@ public final class FileStorage implements StorageEngine {
             update(c,"CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT,grp TEXT,action TEXT,worker TEXT,stamp BIGINT)");
             update(c,"CREATE INDEX IF NOT EXISTS events_id ON events(id)");
             update(c,"CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,topic TEXT,body TEXT,ordering TEXT,due INTEGER,sender TEXT,created BIGINT)");
-            try (var stmt=c.createStatement(); var fields=stmt.executeQuery("SELECT count(*) FROM pragma_table_info('history') WHERE name='headers'")) {
-                if(fields.next() && fields.getInt(1)==0) update(c,"ALTER TABLE history ADD COLUMN headers TEXT");
+            try (Statement stmt=c.createStatement(); ResultSet fields=stmt.executeQuery("SELECT count(*) FROM pragma_table_info('history') WHERE name='headers'")) {
+                if(fields.next() && fields.getInt(1)==0) {
+                    update(c,"ALTER TABLE history ADD COLUMN headers TEXT");
+                }
             }
             update(c,"CREATE VIEW IF NOT EXISTS outstanding AS SELECT q.id,q.topic,h.seq,q.grp,q.dead FROM queue q JOIN history h ON q.id=h.id");
             update(c,"INSERT OR IGNORE INTO catalog(topic) SELECT DISTINCT topic FROM sub");
@@ -61,14 +63,18 @@ public final class FileStorage implements StorageEngine {
     }
 
     private static int update(Connection c, String sql, Object... args) throws SQLException {
-        try (var s = c.prepareStatement(sql)) {
-            for (int i=0; i<args.length; i++) s.setObject(i+1,args[i]);
+        try (PreparedStatement s = c.prepareStatement(sql)) {
+            for (int i=0; i<args.length; i++) {
+                s.setObject(i+1,args[i]);
+            }
             return s.executeUpdate();
         }
     }
 
     public void subscribe(String topic, String group) {
-        if (topic.isBlank() || group.isBlank()) throw new IllegalArgumentException("Empty subscription");
+        if (topic.isBlank() || group.isBlank()) {
+            throw new IllegalArgumentException("Empty subscription");
+        }
         admin().createTopic(topic);
         write(c -> update(c, "INSERT OR IGNORE INTO sub VALUES (?,?)", topic, group));
     }
@@ -80,7 +86,9 @@ public final class FileStorage implements StorageEngine {
     public List<UUID> appendBatch(List<Message> messages) {
         return write(c -> {
             List<UUID> ids=new ArrayList<>();
-            for (var m:messages) ids.add(append(c,m));
+            for (Message m:messages) {
+                ids.add(append(c,m));
+            }
             return List.copyOf(ids);
         });
     }
@@ -99,20 +107,25 @@ public final class FileStorage implements StorageEngine {
             UUID id = UUID.randomUUID();
             Long due = m.deliverAt() == null ? null : m.deliverAt().toEpochMilli();
             if(update(c,"INSERT INTO history(id,topic,body,ordering,due,sender,created,headers) SELECT ?,topic,?,?,?,?,?,? FROM catalog WHERE topic=? AND policy IN ('FULL','WRITE')",
-                    id.toString(),m.payload(),m.orderKey(),due,Thread.currentThread().getName(),System.currentTimeMillis(),m.encodedHeaders(),m.topic())==0)
+                    id.toString(),m.payload(),m.orderKey(),due,Thread.currentThread().getName(),System.currentTimeMillis(),m.encodedHeaders(),m.topic())==0) {
                 throw new IllegalStateException("Topic not writable");
+            }
             int n = update(c, """
                 INSERT INTO queue(id,topic,grp,body,ordering,due,available)
                 SELECT ?,topic,grp,?,?,?,? FROM sub WHERE topic=?
                 """, id.toString(),m.payload(),m.orderKey(),due,due == null ? System.currentTimeMillis() : due,m.topic());
-            if (n == 0) throw new IllegalStateException("No subscription for " + m.topic());
+            if (n == 0) {
+                throw new IllegalStateException("No subscription for " + m.topic());
+            }
             return id;
     }
 
     public Optional<Delivery> claim(String topic, String group, Duration lease) {
-        if (lease.toMillis()<1) throw new IllegalArgumentException("Invalid lease");
+        if (lease.toMillis()<1) {
+            throw new IllegalArgumentException("Invalid lease");
+        }
         return write(c -> {
-            try (var s = c.prepareStatement("""
+            try (PreparedStatement s = c.prepareStatement("""
                 SELECT q.*,h.headers,h.seq AS original_seq FROM queue q JOIN history h USING(id) WHERE q.topic IN (SELECT topic FROM catalog WHERE policy IN ('FULL','READ')) AND q.topic=? AND grp=? AND available<=? AND dead=0
                   AND NOT EXISTS (SELECT 1 FROM queue p WHERE p.topic=q.topic AND p.grp=q.grp
                       AND p.ordering=q.ordering AND p.seq<q.seq AND p.skipped=0)
@@ -121,12 +134,14 @@ public final class FileStorage implements StorageEngine {
                 s.setString(1,topic);
                 s.setString(2,group);
                 s.setLong(3,System.currentTimeMillis());
-                try (var r = s.executeQuery()) {
-                    if (!r.next()) return Optional.empty();
+                try (ResultSet r = s.executeQuery()) {
+                    if (!r.next()) {
+                        return Optional.empty();
+                    }
                     UUID token = UUID.randomUUID();
-                    var m = new Message(topic,r.getString("body"),r.getString("ordering"),
+                    Message m = new Message(topic,r.getString("body"),r.getString("ordering"),
                             r.getObject("due")==null ? null : Instant.ofEpochMilli(r.getLong("due")),Message.decode(r.getString("headers")));
-                    var delivery = new Delivery(UUID.fromString(r.getString("id")),group,token,m,r.getInt("attempts")+1,r.getLong("original_seq"));
+                    StorageEngine.Delivery delivery = new Delivery(UUID.fromString(r.getString("id")),group,token,m,r.getInt("attempts")+1,r.getLong("original_seq"));
                     update(c,"UPDATE queue SET available=?,lease=?,attempts=attempts+1 WHERE seq=?",
                             System.currentTimeMillis()+lease.toMillis(),token.toString(),r.getLong("seq"));
                     return Optional.of(delivery);
@@ -143,7 +158,9 @@ public final class FileStorage implements StorageEngine {
     }
 
     private boolean change(Delivery d, Duration delay, boolean renew, boolean dead) {
-        if (delay.isNegative() || (renew && delay.toMillis()<1)) throw new IllegalArgumentException();
+        if (delay.isNegative() || (renew && delay.toMillis()<1)) {
+            throw new IllegalArgumentException();
+        }
         return write(c -> {
             long now = System.currentTimeMillis();
             return update(c,"UPDATE queue SET available=?,lease=?,dead=?"+ACTIVE,
@@ -162,10 +179,10 @@ public final class FileStorage implements StorageEngine {
 
     public Optional<String> failure(UUID id,String group) {
         return write(c->{
-            try(var s=c.prepareStatement("SELECT failure_type FROM queue WHERE id=? AND grp=? AND dead=1")) {
+            try(PreparedStatement s=c.prepareStatement("SELECT failure_type FROM queue WHERE id=? AND grp=? AND dead=1")) {
                 s.setString(1,id.toString());
                 s.setString(2,group);
-                try(var r=s.executeQuery()){return r.next()?Optional.ofNullable(r.getString(1)):Optional.empty();}
+                try(ResultSet r=s.executeQuery()){return r.next()?Optional.ofNullable(r.getString(1)):Optional.empty();}
             }
         });
     }
@@ -177,11 +194,11 @@ public final class FileStorage implements StorageEngine {
 
     public long pending(String topic, String group, boolean dead) {
         return write(c -> {
-            try (var s = c.prepareStatement("SELECT COUNT(*) FROM queue WHERE topic=? AND grp=? AND dead=?")) {
+            try (PreparedStatement s = c.prepareStatement("SELECT COUNT(*) FROM queue WHERE topic=? AND grp=? AND dead=?")) {
                 s.setString(1,topic);
                 s.setString(2,group);
                 s.setInt(3,dead?1:0);
-                try (var r=s.executeQuery()) { r.next(); return r.getLong(1); }
+                try (ResultSet r=s.executeQuery()) { r.next(); return r.getLong(1); }
             }
         });
     }
@@ -200,14 +217,16 @@ public final class FileStorage implements StorageEngine {
     }
 
     public java.util.List<UUID> deadLetters(String topic, String group, int limit) {
-        if (limit<1) throw new IllegalArgumentException();
+        if (limit<1) {
+            throw new IllegalArgumentException();
+        }
         return write(c -> {
-            try (var s = c.prepareStatement("SELECT id FROM queue WHERE topic=? AND grp=? AND dead=1 ORDER BY seq LIMIT ?")) {
+            try (PreparedStatement s = c.prepareStatement("SELECT id FROM queue WHERE topic=? AND grp=? AND dead=1 ORDER BY seq LIMIT ?")) {
                 s.setString(1,topic);
                 s.setString(2,group);
                 s.setInt(3,limit);
-                var ids = new ArrayList<UUID>();
-                try (var r=s.executeQuery()) { while (r.next()) ids.add(UUID.fromString(r.getString(1))); }
+                ArrayList<UUID> ids = new ArrayList<UUID>();
+                try (ResultSet r=s.executeQuery()) { while (r.next()) { ids.add(UUID.fromString(r.getString(1))); } }
                 return ids;
             }
         });

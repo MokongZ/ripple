@@ -26,7 +26,7 @@ class LocalEventsTest {
     }
 
     @Test void syncAndAsync() throws Exception {
-        try (var ctx=new AnnotationConfigApplicationContext(Config.class)) {
+        try (AnnotationConfigApplicationContext ctx=new AnnotationConfigApplicationContext(Config.class)) {
             ctx.publishEvent(new Local("test"));
             assertSame(Thread.currentThread(),Events.sync.getNow(null));
             assertNotSame(Thread.currentThread(),Events.async.get(2,TimeUnit.SECONDS));

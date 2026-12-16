@@ -15,7 +15,9 @@ public class RippleMetricsConfiguration {
     RippleObserver rippleMetrics(MeterRegistry registry) {
         return event -> {
             String group=event.group();
-            if(group.startsWith("@broadcast:")) group="broadcast";
+            if(group.startsWith("@broadcast:")) {
+                group="broadcast";
+            }
             String[] tags={"action",event.action(),"topic",event.topic(),"group",group};
             registry.counter("ripple.events",tags).increment();
             switch(event.action()) {

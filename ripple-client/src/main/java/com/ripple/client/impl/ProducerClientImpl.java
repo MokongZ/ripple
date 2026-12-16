@@ -1,5 +1,8 @@
 package com.ripple.client.impl;
 
+import java.util.Properties;
+import java.util.UUID;
+
 import com.ripple.*;
 import com.ripple.api.*;
 import com.ripple.client.support.ProducerClient;
@@ -11,15 +14,20 @@ public final class ProducerClientImpl implements ProducerClient {
     public ProducerClientImpl(DefaultBroker broker) { this.broker=broker; }
 
     @Override public SendResult saveMsg(Msg msg) {
-        if(msg.getTopic()==null) throw new IllegalArgumentException("Missing topic");
-        Message record=new Message(msg.getTopic(), Objects.requireNonNull(msg.getBody()));
-        var properties=msg.getProperties();
-        if(properties!=null) {
-            for(String key:properties.stringPropertyNames())
-                record=record.header(key,properties.getProperty(key));
+        if(msg.getTopic()==null) {
+            throw new IllegalArgumentException("Missing topic");
         }
-        if(msg.getTags()!=null) record=record.header("tag",msg.getTags());
-        var id=broker.send(record);
+        Message record=new Message(msg.getTopic(), Objects.requireNonNull(msg.getBody()));
+        Properties properties=msg.getProperties();
+        if(properties!=null) {
+            for(String key:properties.stringPropertyNames()) {
+                record=record.header(key,properties.getProperty(key));
+            }
+        }
+        if(msg.getTags()!=null) {
+            record=record.header("tag",msg.getTags());
+        }
+        UUID id=broker.send(record);
         SendResult result=new SendResult(true);
         result.setMsgId(id.toString());
         return result;

@@ -25,7 +25,7 @@ public final class MysqlStorage implements StorageEngine {
     private interface Operation<T> { T run(Connection c) throws SQLException; }
 
     private <T> T write(Operation<T> operation) {
-        try(var c=source.getConnection()) {
+        try(Connection c=source.getConnection()) {
             boolean local=c.getAutoCommit();
             if(local) {
                 c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
@@ -34,13 +34,17 @@ public final class MysqlStorage implements StorageEngine {
             Savepoint point=local ? null : c.setSavepoint();
             try {
                 T result=operation.run(c);
-                if(local) c.commit();
-                else c.releaseSavepoint(point);
+                if(local) {
+                    c.commit();
+                }
+                else { c.releaseSavepoint(point); }
                 return result;
             } catch(SQLException | RuntimeException | Error failure) {
                 try {
-                    if(local) c.rollback();
-                    else c.rollback(point);
+                    if(local) {
+                        c.rollback();
+                    }
+                    else { c.rollback(point); }
                 } catch(SQLException rollback) { failure.addSuppressed(rollback); }
                 throw failure;
             }
@@ -48,40 +52,54 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public boolean advanceSequence(Delivery d,String stream,long sequence) {
-        try(var c=source.getConnection()) {
-            if(c.getAutoCommit()) throw new IllegalStateException("Sequence requires a transaction");
+        try(Connection c=source.getConnection()) {
+            if(c.getAutoCommit()) {
+                throw new IllegalStateException("Sequence requires a transaction");
+            }
             String topic=d.message().topic();
-            try(var s=c.prepareStatement("INSERT INTO ripple_sequence_cursor(topic,grp,stream_key) VALUES(?,?,?) ON DUPLICATE KEY UPDATE applied=applied")) {
+            try(PreparedStatement s=c.prepareStatement("INSERT INTO ripple_sequence_cursor(topic,grp,stream_key) VALUES(?,?,?) ON DUPLICATE KEY UPDATE applied=applied")) {
                 s.setString(1,topic); s.setString(2,d.group()); s.setString(3,stream);
                 s.executeUpdate();
             }
             long current;
-            try(var s=c.prepareStatement("SELECT applied FROM ripple_sequence_cursor WHERE topic=? AND grp=? AND stream_key=? FOR UPDATE")) {
+            try(PreparedStatement s=c.prepareStatement("SELECT applied FROM ripple_sequence_cursor WHERE topic=? AND grp=? AND stream_key=? FOR UPDATE")) {
                 s.setString(1,topic); s.setString(2,d.group()); s.setString(3,stream);
-                try(var r=s.executeQuery()) {
-                    if(!r.next()) throw new IllegalStateException("Missing cursor");
+                try(ResultSet r=s.executeQuery()) {
+                    if(!r.next()) {
+                        throw new IllegalStateException("Missing cursor");
+                    }
                     current=r.getLong(1);
                 }
             }
-            if(sequence<=current) return false;
-            if(sequence!=current+1) throw new IllegalStateException("Sequence gap, expected "+(current+1));
-            try(var s=c.prepareStatement("UPDATE ripple_sequence_cursor SET applied=? WHERE topic=? AND grp=? AND stream_key=?")) {
+            if(sequence<=current) {
+                return false;
+            }
+            if(sequence!=current+1) {
+                throw new IllegalStateException("Sequence gap, expected "+(current+1));
+            }
+            try(PreparedStatement s=c.prepareStatement("UPDATE ripple_sequence_cursor SET applied=? WHERE topic=? AND grp=? AND stream_key=?")) {
                 s.setLong(1,sequence); s.setString(2,topic); s.setString(3,d.group()); s.setString(4,stream);
-                if(s.executeUpdate()!=1) throw new IllegalStateException("Sequence update failed");
+                if(s.executeUpdate()!=1) {
+                    throw new IllegalStateException("Sequence update failed");
+                }
             }
             return true;
         } catch(SQLException e) { throw new IllegalStateException("Sequence advancement failed",e); }
     }
 
     private static int update(Connection c, String sql, Object... args) throws SQLException {
-        try (var s = c.prepareStatement(sql)) {
-            for (int i=0; i<args.length; i++) s.setObject(i+1,args[i]);
+        try (PreparedStatement s = c.prepareStatement(sql)) {
+            for (int i=0; i<args.length; i++) {
+                s.setObject(i+1,args[i]);
+            }
             return s.executeUpdate();
         }
     }
 
     public void subscribe(String topic, String group) {
-        if (topic.isBlank() || group.isBlank()) throw new IllegalArgumentException("Empty subscription");
+        if (topic.isBlank() || group.isBlank()) {
+            throw new IllegalArgumentException("Empty subscription");
+        }
         admin().createTopic(topic);
         write(c -> update(c, "INSERT INTO ripple_sub VALUES (?,?) ON DUPLICATE KEY UPDATE grp=grp", topic, group));
     }
@@ -91,20 +109,26 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public List<UUID> appendBatch(List<Message> messages) {
-        var result = write(c -> {
+        List<UUID> result = write(c -> {
             for (String topic : messages.stream().map(Message::topic).distinct().sorted().toList()) {
-                try(var s=c.prepareStatement("SELECT topic FROM ripple_catalog WHERE topic=? FOR UPDATE")) {
+                try(PreparedStatement s=c.prepareStatement("SELECT topic FROM ripple_catalog WHERE topic=? FOR UPDATE")) {
                     s.setString(1,topic);
-                    try(var rows=s.executeQuery()) {
-                        if(!rows.next()) throw new IllegalStateException("Unknown topic");
+                    try(ResultSet rows=s.executeQuery()) {
+                        if(!rows.next()) {
+                            throw new IllegalStateException("Unknown topic");
+                        }
                     }
                 }
             }
             List<UUID> ids=new ArrayList<>();
-            for (var m:messages) ids.add(append(c,m));
+            for (Message m:messages) {
+                ids.add(append(c,m));
+            }
             return List.copyOf(ids);
         });
-        if(coordination!=null && !result.isEmpty()) coordination.signal();
+        if(coordination!=null && !result.isEmpty()) {
+            coordination.signal();
+        }
         return result;
     }
 
@@ -122,27 +146,34 @@ public final class MysqlStorage implements StorageEngine {
             UUID id = UUID.randomUUID();
             Long due = m.deliverAt() == null ? null : m.deliverAt().toEpochMilli();
             if(update(c,"INSERT INTO ripple_history(id,topic,body,ordering,due,sender,created,headers) SELECT ?,topic,?,?,?,?,?,? FROM ripple_catalog WHERE topic=? AND policy IN ('FULL','WRITE')",
-                    id.toString(),m.payload(),m.orderKey(),due,Thread.currentThread().getName(),System.currentTimeMillis(),m.encodedHeaders(),m.topic())==0)
+                    id.toString(),m.payload(),m.orderKey(),due,Thread.currentThread().getName(),System.currentTimeMillis(),m.encodedHeaders(),m.topic())==0) {
                 throw new IllegalStateException("Topic not writable");
+            }
             int n = update(c, """
                 INSERT INTO ripple_queue(id,topic,grp,body,ordering,due,available)
                 SELECT ?,topic,grp,?,?,?,? FROM ripple_sub WHERE topic=?
                 """, id.toString(),m.payload(),m.orderKey(),due,due == null ? System.currentTimeMillis() : due,m.topic());
-            if (n == 0) throw new IllegalStateException("No subscription for " + m.topic());
+            if (n == 0) {
+                throw new IllegalStateException("No subscription for " + m.topic());
+            }
             return id;
     }
 
     public Optional<Delivery> claim(String topic, String group, Duration lease) {
-        if (lease.toMillis()<1) throw new IllegalArgumentException("Invalid lease");
+        if (lease.toMillis()<1) {
+            throw new IllegalArgumentException("Invalid lease");
+        }
         return write(c -> {
             // Shared with other consumers, exclusive against an administrative reset.
-            try(var rule=c.prepareStatement("SELECT topic FROM ripple_catalog WHERE topic=? AND policy IN ('FULL','READ') FOR SHARE")) {
+            try(PreparedStatement rule=c.prepareStatement("SELECT topic FROM ripple_catalog WHERE topic=? AND policy IN ('FULL','READ') FOR SHARE")) {
                 rule.setString(1,topic);
-                try(var rows=rule.executeQuery()) {
-                    if(!rows.next()) return Optional.empty();
+                try(ResultSet rows=rule.executeQuery()) {
+                    if(!rows.next()) {
+                        return Optional.empty();
+                    }
                 }
             }
-            try (var s = c.prepareStatement("""
+            try (PreparedStatement s = c.prepareStatement("""
                 SELECT q.*,h.headers,h.seq AS original_seq
                 FROM ripple_queue q JOIN ripple_history h USING(id)
                 WHERE q.topic=? AND grp=? AND available<=? AND dead=0
@@ -153,12 +184,14 @@ public final class MysqlStorage implements StorageEngine {
                 s.setString(1,topic);
                 s.setString(2,group);
                 s.setLong(3,System.currentTimeMillis());
-                try (var r = s.executeQuery()) {
-                    if (!r.next()) return Optional.empty();
+                try (ResultSet r = s.executeQuery()) {
+                    if (!r.next()) {
+                        return Optional.empty();
+                    }
                     UUID token = UUID.randomUUID();
-                    var m = new Message(topic,r.getString("body"),r.getString("ordering"),
+                    Message m = new Message(topic,r.getString("body"),r.getString("ordering"),
                             r.getObject("due")==null ? null : Instant.ofEpochMilli(r.getLong("due")),Message.decode(r.getString("headers")));
-                    var delivery = new Delivery(UUID.fromString(r.getString("id")),group,token,m,r.getInt("attempts")+1,r.getLong("original_seq"));
+                    StorageEngine.Delivery delivery = new Delivery(UUID.fromString(r.getString("id")),group,token,m,r.getInt("attempts")+1,r.getLong("original_seq"));
                     update(c,"UPDATE ripple_queue SET available=?,lease=?,attempts=attempts+1 WHERE seq=?",
                             System.currentTimeMillis()+lease.toMillis(),token.toString(),r.getLong("seq"));
                     return Optional.of(delivery);
@@ -175,7 +208,9 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     private boolean change(Delivery d, Duration delay, boolean renew, boolean dead) {
-        if (delay.isNegative() || (renew && delay.toMillis()<1)) throw new IllegalArgumentException();
+        if (delay.isNegative() || (renew && delay.toMillis()<1)) {
+            throw new IllegalArgumentException();
+        }
         return write(c -> {
             long now = System.currentTimeMillis();
             return update(c,"UPDATE ripple_queue SET available=?,lease=?,dead=?"+ACTIVE,
@@ -194,10 +229,10 @@ public final class MysqlStorage implements StorageEngine {
 
     public Optional<String> failure(UUID id,String group) {
         return write(c->{
-            try(var s=c.prepareStatement("SELECT failure_type FROM ripple_queue WHERE id=? AND grp=? AND dead=1")) {
+            try(PreparedStatement s=c.prepareStatement("SELECT failure_type FROM ripple_queue WHERE id=? AND grp=? AND dead=1")) {
                 s.setString(1,id.toString());
                 s.setString(2,group);
-                try(var r=s.executeQuery()){return r.next()?Optional.ofNullable(r.getString(1)):Optional.empty();}
+                try(ResultSet r=s.executeQuery()){return r.next()?Optional.ofNullable(r.getString(1)):Optional.empty();}
             }
         });
     }
@@ -209,11 +244,11 @@ public final class MysqlStorage implements StorageEngine {
 
     public long pending(String topic, String group, boolean dead) {
         return write(c -> {
-            try (var s = c.prepareStatement("SELECT COUNT(*) FROM ripple_queue WHERE topic=? AND grp=? AND dead=?")) {
+            try (PreparedStatement s = c.prepareStatement("SELECT COUNT(*) FROM ripple_queue WHERE topic=? AND grp=? AND dead=?")) {
                 s.setString(1,topic);
                 s.setString(2,group);
                 s.setInt(3,dead?1:0);
-                try (var r=s.executeQuery()) { r.next(); return r.getLong(1); }
+                try (ResultSet r=s.executeQuery()) { r.next(); return r.getLong(1); }
             }
         });
     }
@@ -236,14 +271,16 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public java.util.List<UUID> deadLetters(String topic, String group, int limit) {
-        if (limit<1) throw new IllegalArgumentException();
+        if (limit<1) {
+            throw new IllegalArgumentException();
+        }
         return write(c -> {
-            try (var s = c.prepareStatement("SELECT id FROM ripple_queue WHERE topic=? AND grp=? AND dead=1 ORDER BY seq LIMIT ?")) {
+            try (PreparedStatement s = c.prepareStatement("SELECT id FROM ripple_queue WHERE topic=? AND grp=? AND dead=1 ORDER BY seq LIMIT ?")) {
                 s.setString(1,topic);
                 s.setString(2,group);
                 s.setInt(3,limit);
-                var ids = new ArrayList<UUID>();
-                try (var r=s.executeQuery()) { while (r.next()) ids.add(UUID.fromString(r.getString(1))); }
+                ArrayList<UUID> ids = new ArrayList<UUID>();
+                try (ResultSet r=s.executeQuery()) { while (r.next()) { ids.add(UUID.fromString(r.getString(1))); } }
                 return ids;
             }
         });

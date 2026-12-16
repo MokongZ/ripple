@@ -13,25 +13,29 @@ public record Message(String topic, String payload, String orderKey, Instant del
 
     /** One-based business sequence, independent of the storage offset. */
     public Message sequenced(String stream,long number) {
-        if(stream.isBlank() || number<1 || orderKey!=null) throw new IllegalArgumentException("Invalid stream sequence");
+        if(stream.isBlank() || number<1 || orderKey!=null) {
+            throw new IllegalArgumentException("Invalid stream sequence");
+        }
         return header("ripple.stream",stream).header("ripple.sequence",Long.toString(number));
     }
 
     public Message header(String name,String value) {
-        var copy=new HashMap<>(headers);
+        HashMap<String,String> copy=new HashMap<>(headers);
         copy.put(name,value);
         return new Message(topic,payload,orderKey,deliverAt,copy);
     }
 
     public String encodedHeaders() {
-        var result=new StringJoiner("&");
+        StringJoiner result=new StringJoiner("&");
         headers.forEach((k,v)->result.add(URLEncoder.encode(k,UTF_8)+"="+URLEncoder.encode(v,UTF_8)));
         return result.toString();
     }
 
     public static Map<String,String> decode(String text) {
-        if(text==null || text.isEmpty()) return Map.of();
-        var result=new HashMap<String,String>();
+        if(text==null || text.isEmpty()) {
+            return Map.of();
+        }
+        HashMap<String,String> result=new HashMap<String,String>();
         for(String item:text.split("&")) {
             String[] parts=item.split("=",2);
             result.put(URLDecoder.decode(parts[0],UTF_8),URLDecoder.decode(parts[1],UTF_8));
@@ -40,8 +44,9 @@ public record Message(String topic, String payload, String orderKey, Instant del
     }
 
     public Message {
-        if (topic.isBlank() || (orderKey != null && orderKey.isBlank()))
+        if (topic.isBlank() || (orderKey != null && orderKey.isBlank())) {
             throw new IllegalArgumentException("Blank topic or order key");
+        }
         Objects.requireNonNull(payload);
         headers=Map.copyOf(headers);
     }

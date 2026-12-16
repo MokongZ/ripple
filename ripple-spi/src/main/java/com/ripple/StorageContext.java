@@ -10,8 +10,10 @@ public record StorageContext(Function<String,String> settings, Function<Class<?>
     }
 
     public <T> T require(Class<T> type) {
-        var resource=resources.apply(type);
-        if(resource==null) throw new IllegalStateException("Missing storage resource: "+type.getName());
+        Object resource=resources.apply(type);
+        if(resource==null) {
+            throw new IllegalStateException("Missing storage resource: "+type.getName());
+        }
         return type.cast(resource);
     }
 }

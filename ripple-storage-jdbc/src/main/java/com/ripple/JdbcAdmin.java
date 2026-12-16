@@ -25,11 +25,13 @@ public abstract class JdbcAdmin implements RippleAdmin {
     }
 
     private static void bind(PreparedStatement s,Object... args) throws SQLException {
-        for (int i=0;i<args.length;i++) s.setObject(i+1,args[i]);
+        for (int i=0;i<args.length;i++) {
+            s.setObject(i+1,args[i]);
+        }
     }
 
     protected final int update(Connection c,String query,Object... args) throws SQLException {
-        try (var s=c.prepareStatement(sql(query))) {
+        try (PreparedStatement s=c.prepareStatement(sql(query))) {
             bind(s,args);
             return s.executeUpdate();
         }
@@ -37,10 +39,10 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     private <T> List<T> list(String query,Row<T> mapper,Object... args) {
         return transaction(c -> {
-            try (var s=c.prepareStatement(sql(query))) {
+            try (PreparedStatement s=c.prepareStatement(sql(query))) {
                 bind(s,args);
-                var result=new ArrayList<T>();
-                try (var r=s.executeQuery()) { while(r.next()) result.add(mapper.read(r)); }
+                ArrayList<T> result=new ArrayList<T>();
+                try (ResultSet r=s.executeQuery()) { while(r.next()) { result.add(mapper.read(r)); } }
                 return result;
             }
         });
@@ -55,13 +57,16 @@ public abstract class JdbcAdmin implements RippleAdmin {
     }
 
     public void createTopic(String topic) {
-        if(topic.isBlank()) throw new IllegalArgumentException();
+        if(topic.isBlank()) {
+            throw new IllegalArgumentException();
+        }
         transaction(c->update(c,createTopicSql(),topic));
     }
 
     public void rule(String topic,Rule rule) {
-        if(transaction(c->update(c,"UPDATE #catalog SET policy=? WHERE topic=?",rule.name(),topic))==0)
+        if(transaction(c->update(c,"UPDATE #catalog SET policy=? WHERE topic=?",rule.name(),topic))==0) {
             throw new IllegalArgumentException("Unknown topic");
+        }
     }
 
     public List<Topic> topics() {
@@ -84,7 +89,9 @@ public abstract class JdbcAdmin implements RippleAdmin {
             lock(c);
             int n=update(c,"DELETE FROM #sub WHERE topic=? AND grp=? AND NOT EXISTS (SELECT 1 FROM #outstanding WHERE topic=? AND grp=?)",
                     topic,group,topic,group);
-            if(n>0) update(c,"DELETE FROM #clients WHERE topic=? AND grp=?",topic,group);
+            if(n>0) {
+                update(c,"DELETE FROM #clients WHERE topic=? AND grp=?",topic,group);
+            }
             return n>0;
         });
     }
@@ -97,14 +104,16 @@ public abstract class JdbcAdmin implements RippleAdmin {
     }
 
     private Entry entry(ResultSet r) throws SQLException {
-        var m=new Message(r.getString("topic"),r.getString("body"),r.getString("ordering"),
+        Message m=new Message(r.getString("topic"),r.getString("body"),r.getString("ordering"),
                 r.getObject("due")==null?null:Instant.ofEpochMilli(r.getLong("due")),Message.decode(r.getString("headers")));
         return new Entry(r.getLong("seq"),UUID.fromString(r.getString("id")),m,r.getString("sender"),
                 Instant.ofEpochMilli(r.getLong("created")));
     }
 
     public List<Entry> messages(String topic,long from,int limit) {
-        if(limit<1 || limit>1000) throw new IllegalArgumentException("Limit 1..1000");
+        if(limit<1 || limit>1000) {
+            throw new IllegalArgumentException("Limit 1..1000");
+        }
         return list("SELECT * FROM #history WHERE topic=? AND seq>=? ORDER BY seq LIMIT ?",this::entry,topic,from,limit);
     }
 
@@ -113,27 +122,33 @@ public abstract class JdbcAdmin implements RippleAdmin {
     }
 
     public int resetTopic(String topic,long from) {
-        if(from<0) throw new IllegalArgumentException("Negative offset");
+        if(from<0) {
+            throw new IllegalArgumentException("Negative offset");
+        }
         return transaction(c->{
             lock(c);
-            var groups=new ArrayList<String>();
-            try(var s=c.prepareStatement(sql("SELECT grp FROM #sub WHERE topic=?"))) {
+            ArrayList<String> groups=new ArrayList<String>();
+            try(PreparedStatement s=c.prepareStatement(sql("SELECT grp FROM #sub WHERE topic=?"))) {
                 bind(s,topic);
-                try(var r=s.executeQuery()) { while(r.next()) groups.add(r.getString(1)); }
+                try(ResultSet r=s.executeQuery()) { while(r.next()) { groups.add(r.getString(1)); } }
             }
             int n=0;
-            for(String group:groups) n+=resetLocked(c,topic,group,from);
+            for(String group:groups) {
+                n+=resetLocked(c,topic,group,from);
+            }
             return n;
         });
     }
 
     public int reset(String topic,String group,long from) {
-        if(from<0) throw new IllegalArgumentException("Negative offset");
+        if(from<0) {
+            throw new IllegalArgumentException("Negative offset");
+        }
         return transaction(c->{
             lock(c);
-            try(var s=c.prepareStatement(sql("SELECT 1 FROM #sub WHERE topic=? AND grp=?"))) {
+            try(PreparedStatement s=c.prepareStatement(sql("SELECT 1 FROM #sub WHERE topic=? AND grp=?"))) {
                 bind(s,topic,group);
-                try(var r=s.executeQuery()) { if(!r.next()) throw new IllegalArgumentException("Unknown group"); }
+                try(ResultSet r=s.executeQuery()) { if(!r.next()) { throw new IllegalArgumentException("Unknown group"); } }
             }
             return resetLocked(c,topic,group,from);
         });

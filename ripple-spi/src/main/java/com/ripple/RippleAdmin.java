@@ -27,7 +27,9 @@ public interface RippleAdmin {
     List<Client> clients(Instant since);
 
     static String broadcast(String group,String instance) {
-        if (instance.isBlank() || group.isBlank()) throw new IllegalArgumentException("Missing broadcast identity");
+        if (instance.isBlank() || group.isBlank()) {
+            throw new IllegalArgumentException("Missing broadcast identity");
+        }
         return "@broadcast:"+group.length()+":"+group+":"+instance;
     }
 }

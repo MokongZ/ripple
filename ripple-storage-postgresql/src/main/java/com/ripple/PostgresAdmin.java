@@ -14,11 +14,13 @@ abstract class PostgresAdmin extends JdbcAdmin {
 
     protected int resetLocked(Connection c,String topic,String group,long from) throws SQLException {
         String target="ripple.delivery WHERE grp=? AND id IN (SELECT id FROM ripple.message WHERE topic=?)";
-        try(var s=c.prepareStatement("SELECT 1 FROM "+target+" AND lease IS NOT NULL AND available>clock_timestamp()")) {
+        try(PreparedStatement s=c.prepareStatement("SELECT 1 FROM "+target+" AND lease IS NOT NULL AND available>clock_timestamp()")) {
             s.setString(1,group);
             s.setString(2,topic);
-            try(var r=s.executeQuery()) {
-                if(r.next()) throw new IllegalStateException("Active deliveries");
+            try(ResultSet r=s.executeQuery()) {
+                if(r.next()) {
+                    throw new IllegalStateException("Active deliveries");
+                }
             }
         }
         update(c,"DELETE FROM "+target,group,topic);

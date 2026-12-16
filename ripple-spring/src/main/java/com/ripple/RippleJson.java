@@ -5,7 +5,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 
 public record RippleJson(ObjectMapper mapper) {
     public Message message(String topic, Object payload) {
-        if (payload instanceof String text) return new Message(topic,text);
+        if (payload instanceof String text) {
+            return new Message(topic,text);
+        }
         try {
             return new Message(topic,mapper.writeValueAsString(payload));
         } catch (JsonProcessingException e) {

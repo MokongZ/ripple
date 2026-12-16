@@ -7,7 +7,9 @@ public record RetryPolicy(Duration initial, int multiplier, Duration maximum, Mo
         this(initial,multiplier,maximum,mode,java.util.List.of());
     }
     public static RetryPolicy ladder(long... millis) {
-        if(millis.length==0) throw new IllegalArgumentException("No retry steps");
+        if(millis.length==0) {
+            throw new IllegalArgumentException("No retry steps");
+        }
         return new RetryPolicy(Duration.ofMillis(millis[0]),1,Duration.ofMillis(Long.MAX_VALUE),Mode.BACKOFF,
                 java.util.Arrays.stream(millis).mapToObj(Duration::ofMillis).toList());
     }
@@ -27,13 +29,15 @@ public record RetryPolicy(Duration initial, int multiplier, Duration maximum, Mo
     }
 
     public RetryPolicy {
-        if(initial.isNegative() || multiplier<1 || maximum.compareTo(initial)<0)
+        if(initial.isNegative() || multiplier<1 || maximum.compareTo(initial)<0) {
             throw new IllegalArgumentException("Invalid retry policy");
+        }
         java.util.Objects.requireNonNull(mode);
-        if(mode==Mode.ROCKETMQ && multiplier!=1)
+        if(mode==Mode.ROCKETMQ && multiplier!=1) {
             throw new IllegalArgumentException("ROCKETMQ cannot be combined with a retry multiplier");
+        }
         ladder=java.util.List.copyOf(ladder);
-        for(var step:ladder) if(step.isNegative()) throw new IllegalArgumentException("Negative retry step");
+        for(Duration step:ladder) { if(step.isNegative()) { throw new IllegalArgumentException("Negative retry step"); } }
         maximum.toMillis();
     }
 
@@ -46,17 +50,26 @@ public record RetryPolicy(Duration initial, int multiplier, Duration maximum, Mo
     }
 
     public Duration delay(int attempt, boolean ordered) {
-        if(attempt<1) throw new IllegalArgumentException("Invalid attempt");
-        if(!ladder.isEmpty()) return ladder.get(Math.min(attempt,ladder.size())-1);
+        if(attempt<1) {
+            throw new IllegalArgumentException("Invalid attempt");
+        }
+        if(!ladder.isEmpty()) {
+            return ladder.get(Math.min(attempt,ladder.size())-1);
+        }
         if(mode==Mode.ROCKETMQ) {
-            if(ordered) return initial;
+            if(ordered) {
+                return initial;
+            }
             Duration level=Duration.ofSeconds(LEVELS[Math.min(attempt,LEVELS.length)-1]);
             return level.compareTo(maximum)>0 ? maximum : level;
         }
         long value=initial.toMillis(), cap=maximum.toMillis();
-        if(value==0 || multiplier==1) return initial;
-        for(int i=1;i<attempt && value<cap;i++)
+        if(value==0 || multiplier==1) {
+            return initial;
+        }
+        for(int i=1;i<attempt && value<cap;i++) {
             value=value>cap/multiplier ? cap : value*multiplier;
+        }
         return Duration.ofMillis(value);
     }
 }

@@ -1,5 +1,8 @@
 package com.ripple.redis;
 
+import org.redisson.api.RAtomicLong;
+import org.redisson.api.RLock;
+
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
 import java.time.Duration;
@@ -15,7 +18,7 @@ public final class RedisSupport implements RedisClient, StreamLock {
     }
 
     public AtomicLong getAtomicLong(String key) {
-        var counter=client.getAtomicLong(prefix+"counter:"+key);
+        RAtomicLong counter=client.getAtomicLong(prefix+"counter:"+key);
         return new AtomicLong() {
             public long incrementAndGet() { return counter.incrementAndGet(); }
             public long incrementAndGet(long n) { return counter.addAndGet(n); }
@@ -34,7 +37,9 @@ public final class RedisSupport implements RedisClient, StreamLock {
     public void set(String key,String value) { set(key,value,60,TimeUnit.SECONDS); }
 
     public void set(String key,String value,int n,TimeUnit unit) {
-        if(unit.toMillis(n)<1) throw new IllegalArgumentException("Invalid TTL");
+        if(unit.toMillis(n)<1) {
+            throw new IllegalArgumentException("Invalid TTL");
+        }
         client.getBucket(prefix+"cache:"+key,StringCodec.INSTANCE).set(value,Duration.ofMillis(unit.toMillis(n)));
     }
 
@@ -43,9 +48,11 @@ public final class RedisSupport implements RedisClient, StreamLock {
     }
 
     public <T> T lockAndExecute(Callback<T> callback,String key,int timeout,long lease) throws InterruptedException {
-        var lock=client.getLock(prefix+"lock:"+key);
-        if(!lock.tryLock(timeout,lease,TimeUnit.SECONDS)) throw new LockFailException("Lock unavailable: "+key);
+        RLock lock=client.getLock(prefix+"lock:"+key);
+        if(!lock.tryLock(timeout,lease,TimeUnit.SECONDS)) {
+            throw new LockFailException("Lock unavailable: "+key);
+        }
         try { return callback.execute(); }
-        finally { if(lock.isHeldByCurrentThread()) lock.unlock(); }
+        finally { if(lock.isHeldByCurrentThread()) { lock.unlock(); } }
     }
 }

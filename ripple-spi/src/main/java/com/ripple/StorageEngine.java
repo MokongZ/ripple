@@ -35,7 +35,9 @@ public interface StorageEngine {
     boolean renew(Delivery delivery, Duration lease);
     boolean deadLetter(Delivery delivery);
     default boolean fail(Delivery d, boolean skip, String reason) {
-        if(skip) throw new UnsupportedOperationException("SKIP unavailable");
+        if(skip) {
+            throw new UnsupportedOperationException("SKIP unavailable");
+        }
         return deadLetter(d);
     }
     default Optional<String> failure(UUID id,String group) { return Optional.empty(); }

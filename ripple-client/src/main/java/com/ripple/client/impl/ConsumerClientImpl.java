@@ -24,7 +24,9 @@ public final class ConsumerClientImpl implements ConsumerClient {
     }
 
     @Override public synchronized void setListener(SimpleListener listener,String group,String topic,GroupType mode) {
-        if(subscription!=null) throw new IllegalStateException("Consumer already running");
+        if(subscription!=null) {
+            throw new IllegalStateException("Consumer already running");
+        }
         bizListener=Objects.requireNonNull(listener);
         groupName=group;
         topicName=topic;
@@ -32,36 +34,48 @@ public final class ConsumerClientImpl implements ConsumerClient {
     }
 
     @Override public synchronized void setThreadNum(int num) {
-        if(num<=0) throw new IllegalArgumentException("Invalid thread count "+num);
-        if(subscription!=null) throw new IllegalStateException("Consumer already running");
+        if(num<=0) {
+            throw new IllegalArgumentException("Invalid thread count "+num);
+        }
+        if(subscription!=null) {
+            throw new IllegalStateException("Consumer already running");
+        }
         threadNum=num;
     }
 
     @Override public synchronized void start() {
-        if(subscription!=null && subscription.isRunning()) return;
-        if(bizListener==null) throw new IllegalStateException("Register a listener before start");
+        if(subscription!=null && subscription.isRunning()) {
+            return;
+        }
+        if(bizListener==null) {
+            throw new IllegalStateException("Register a listener before start");
+        }
         if(!autoCreate && broker.storage().admin().groups(topicName).stream()
-                .noneMatch(g->g.name().equals(broker.groupKey(groupName,groupType))))
+                .noneMatch(g->g.name().equals(broker.groupKey(groupName,groupType)))) {
             throw new IllegalStateException("Subscription not configured");
+        }
         subscription=broker.subscribe(topicName,groupName,groupType,threadNum,
                 Duration.ofSeconds(30),Duration.ofSeconds(1),retries,this::consume);
     }
 
     private void consume(StorageEngine.Delivery delivery) {
-        var record=delivery.message();
+        Message record=delivery.message();
         Properties properties=new Properties();
         properties.putAll(record.headers());
-        var msg=Msg.builder().topic(record.topic()).realTopic(record.topic())
+        Msg msg=Msg.builder().topic(record.topic()).realTopic(record.topic())
                 .msgId(delivery.id().toString()).offset(delivery.offset()).body(record.payload())
                 .properties(properties).tags(properties.getProperty("tag"))
                 .consumerTimes(delivery.attempt()).receiveLater(true).build();
         ConsumerResult result=bizListener.consumer(List.of(msg));
-        if(result==null || result.isReceiveLater())
+        if(result==null || result.isReceiveLater()) {
             throw new IllegalStateException("Listener requested redelivery");
+        }
     }
 
     @Override public synchronized void stop() {
-        if(subscription==null) return;
+        if(subscription==null) {
+            return;
+        }
         subscription.close();
         subscription=null;
     }

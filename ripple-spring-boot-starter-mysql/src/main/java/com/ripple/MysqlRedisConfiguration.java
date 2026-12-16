@@ -1,5 +1,7 @@
 package com.ripple;
 
+import org.redisson.api.RTopic;
+
 import com.ripple.redis.*;
 import org.redisson.Redisson;
 import org.redisson.api.RedissonClient;
@@ -20,7 +22,7 @@ public class MysqlRedisConfiguration {
     @Bean(destroyMethod="shutdown")
     @Lazy
     RedissonClient rippleRedisson(Environment env) {
-        var config=new Config();
+        Config config=new Config();
         config.useSingleServer()
                 .setAddress(env.getRequiredProperty("ripple.storage.mysql.redis-url"))
                 .setUsername(env.getProperty("ripple.storage.mysql.redis-username"))
@@ -43,7 +45,7 @@ public class MysqlRedisConfiguration {
     @Lazy
     MysqlCoordination mysqlCoordination(RedisSupport redis, Environment env,
             @org.springframework.beans.factory.annotation.Qualifier("rippleRedisson") RedissonClient client) {
-        var topic=client.getTopic(namespace(env)+":wake",StringCodec.INSTANCE);
+        RTopic topic=client.getTopic(namespace(env)+":wake",StringCodec.INSTANCE);
         boolean notifications=env.getProperty("ripple.notifications",Boolean.class,false);
         return new MysqlCoordination() {
             private void publish() {
@@ -55,12 +57,14 @@ public class MysqlRedisConfiguration {
             }
 
             public void signal() {
-                if(!notifications) return;
+                if(!notifications) {
+                    return;
+                }
                 if(TransactionSynchronizationManager.isSynchronizationActive()) {
                     TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                         public void afterCommit() { publish(); }
                     });
-                } else publish();
+                } else { publish(); }
             }
 
             public AutoCloseable listen(Runnable wake) {

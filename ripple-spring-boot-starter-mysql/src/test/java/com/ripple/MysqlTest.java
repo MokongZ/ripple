@@ -26,10 +26,10 @@ class MysqlTest {
 
     @Test void mysql() {
         context().run(ctx -> {
-            var store=ctx.getBean(MysqlStorage.class);
+            MysqlStorage store=ctx.getBean(MysqlStorage.class);
             StoreContract.verify(store);
             AdminContract.check(store);
-            var tx=new TransactionTemplate(new DataSourceTransactionManager(ctx.getBean(DataSource.class)));
+            TransactionTemplate tx=new TransactionTemplate(new DataSourceTransactionManager(ctx.getBean(DataSource.class)));
             store.subscribe("tx","g");
             tx.executeWithoutResult(status -> {
                 store.append(new Message("tx","rollback"));
@@ -37,7 +37,7 @@ class MysqlTest {
             });
             assertEquals(0,store.pending("tx","g",false));
             store.append(new Message("tx","commit"));
-            var delivery=store.claim("tx","g",java.time.Duration.ofSeconds(10)).orElseThrow();
+            StorageEngine.Delivery delivery=store.claim("tx","g",java.time.Duration.ofSeconds(10)).orElseThrow();
             tx.executeWithoutResult(status -> {
                 assertTrue(store.advanceSequence(delivery,"k",1));
                 assertTrue(store.ack(delivery));
@@ -55,16 +55,16 @@ class MysqlTest {
     @Test
     @EnabledIfEnvironmentVariable(named="RIPPLE_REDIS_TEST_URL",matches=".+")
     void redis() {
-        var runner=context().withPropertyValues("ripple.storage.mysql.redis-url="+System.getenv("RIPPLE_REDIS_TEST_URL"),
+        ApplicationContextRunner runner=context().withPropertyValues("ripple.storage.mysql.redis-url="+System.getenv("RIPPLE_REDIS_TEST_URL"),
                 "ripple.storage.mysql.redis-password="+System.getenv("RIPPLE_REDIS_TEST_PASS"),
                 "ripple.notifications=true");
         runner.run(ctx -> {
-            var redis=ctx.getBean(RedisSupport.class);
+            RedisSupport redis=ctx.getBean(RedisSupport.class);
             redis.set("test","ok");
             assertEquals("ok",redis.get("test"));
             redis.delete("test");
             assertNull(redis.get("test"));
-            var counter=redis.getAtomicLong("test");
+            RedisClient.AtomicLong counter=redis.getAtomicLong("test");
             long start=counter.get();
             assertEquals(start+2,counter.incrementAndGet(2));
             assertEquals(start+3,counter.incrementAndGet());
@@ -72,13 +72,13 @@ class MysqlTest {
                 assertThrows(LockFailException.class,()->redis.lockAndExecute(()->true,"test",0));
                 return true;
             }).join(),"test",1));
-            var store=ctx.getBean(StorageEngine.class);
+            StorageEngine store=ctx.getBean(StorageEngine.class);
             store.subscribe("notify","g");
-            var wake=new CountDownLatch(1);
-            try(var listener=store.listen(wake::countDown)) {
+            CountDownLatch wake=new CountDownLatch(1);
+            try(AutoCloseable listener=store.listen(wake::countDown)) {
                 runner.run(other -> {
-                    var sender=other.getBean(StorageEngine.class);
-                    var tx=new TransactionTemplate(new DataSourceTransactionManager(other.getBean(DataSource.class)));
+                    StorageEngine sender=other.getBean(StorageEngine.class);
+                    TransactionTemplate tx=new TransactionTemplate(new DataSourceTransactionManager(other.getBean(DataSource.class)));
                     tx.executeWithoutResult(status -> {
                         sender.append(new Message("notify","rollback"));
                         status.setRollbackOnly();
