@@ -1,0 +1,16 @@
+{
+  "properties": [
+    {
+      "name": "ripple.storage.file.path",
+      "type": "java.lang.String",
+      "description": "文件插件（SQLite）的数据库文件路径。",
+      "defaultValue": "ripple.db"
+    },
+    {
+      "name": "ripple.storage.path",
+      "type": "java.lang.String",
+      "description": "所有存储插件的通用配置键；插件专属键（如 ripple.storage.file.path）优先。",
+      "defaultValue": "ripple.db"
+    }
+  ]
+}

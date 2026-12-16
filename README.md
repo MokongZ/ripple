@@ -133,13 +133,7 @@ META-INF/services/com.ripple.StorageProvider 注册。脱离 Spring 可直接构
 [计划与验收](PLAN.md) 列出实际测试。当前支持集群、广播、历史回放和可选自动清理。分布式事务回查、请求响应和图形管理控制台未实现。生产前请按真实数据规模验证
 SQL 执行计划、积压恢复和连接池容量。
 
-## 从上一版升级
-
-PostgreSQL 请先停止旧实例、备份库并在同一数据库重新执行 ripple.sql，再升级所有实例。旧数据没有发送线程或自定义头。SQLite
-首次打开时自动建历史表并导入尚未确认的记录，旧版已删除的记录无法恢复。请勿让不同版本并行写同一个文件。已安装同版本 SNAPSHOT
-的应用需重新构建可执行包。
-
-### 广播与标签
+## 广播与标签
 
 ```java
 @RippleListener(topic="prices", group="cache", broadcast=true, tag="update")
@@ -153,7 +147,7 @@ public void onPrice(String payload) { /* 刷新本机缓存 */ }
 发送示例为 `template.send(new Message("prices","42").header("tag","update").header("traceId","abc"))`
 。标签为精确匹配，不匹配时跳过业务方法并确认投递。同组应配置一致。消息头随重试、重放保留。
 
-### 管理、查询和回放
+## 管理、查询和回放
 
 ```java
 RippleAdmin admin = template.storage().admin();
@@ -181,7 +175,7 @@ if (!page.isEmpty()) {
 - ripple.retention-seconds 默认 0，关闭自动删除。正数开启后首次约 1 秒执行，此后每轮结束约 60
   秒再执行。按消息创建时间清除所有组都已确认的过期历史；待消费、延时和死信会保留。清理作用于整个存储，建议只在一个实例配置。清理后无法回放。
 
-### 第二阶段存储插件升级
+## 第二阶段存储插件升级
 
 实现 StorageProvider 的插件需重新编译，将工厂入口改为 open(StorageContext context)。既有调用方仍可使用 open
 (Supplier<DataSource>, Path)。Spring 配置优先读取 ripple.storage.<插件名>.<键>，再回退到 ripple.storage.<键>。例如文件插件使用

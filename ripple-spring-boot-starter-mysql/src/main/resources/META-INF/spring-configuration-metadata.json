@@ -1,0 +1,26 @@
+{
+  "properties": [
+    {
+      "name": "ripple.storage.mysql.redis-url",
+      "type": "java.lang.String",
+      "description": "可选的 Redis 地址；配置后启用 Redis 协调（多实例通知唤醒与清理互斥），留空时仅使用 MySQL。",
+      "defaultValue": ""
+    },
+    {
+      "name": "ripple.storage.mysql.redis-username",
+      "type": "java.lang.String",
+      "description": "连接 Redis 协调实例使用的用户名。"
+    },
+    {
+      "name": "ripple.storage.mysql.redis-password",
+      "type": "java.lang.String",
+      "description": "连接 Redis 协调实例使用的密码。"
+    },
+    {
+      "name": "ripple.storage.mysql.redis-namespace",
+      "type": "java.lang.String",
+      "description": "Redis 中通知与锁使用的键命名空间前缀。",
+      "defaultValue": "ripple"
+    }
+  ]
+}
