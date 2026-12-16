@@ -3,10 +3,12 @@ package com.ripple;
 import com.ripple.api.*;
 import com.ripple.api.util.NamedThreadFactory;
 
+import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /** EMS DefaultBroker lifecycle, scoped to one runtime instead of global SPI state. */
 public final class DefaultBroker implements LifeCycle, AutoCloseable {
@@ -118,7 +120,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
 
     private void validateWrite(Message message) {
         checkWrite();
-        if (message.payload().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxBytes) {
+        if (message.payload().getBytes(StandardCharsets.UTF_8).length > maxBytes) {
             throw new IllegalArgumentException("Payload exceeds " + maxBytes + " bytes");
         }
     }
@@ -272,7 +274,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
                     Executors.newFixedThreadPool(
                             threads, new NamedThreadFactory(worker.topic() + "-" + group));
             signals =
-                    java.util.stream.IntStream.range(0, threads)
+                    IntStream.range(0, threads)
                             .mapToObj(i -> new Semaphore(0))
                             .toList();
         }

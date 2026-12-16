@@ -1,12 +1,14 @@
 package com.ripple;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ripple.api.StreamAdmin;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 
@@ -19,9 +21,9 @@ import javax.sql.DataSource;
         })
 @ConditionalOnProperty(name = "ripple.enabled", matchIfMissing = true)
 public class RippleAutoConfiguration {
-    private javax.sql.DataSource transactionSource;
+    private DataSource transactionSource;
 
-    javax.sql.DataSource transactionSource() {
+    DataSource transactionSource() {
         return transactionSource;
     }
 
@@ -69,8 +71,8 @@ public class RippleAutoConfiguration {
     }
 
     @Bean
-    @org.springframework.context.annotation.Lazy
-    com.ripple.api.StreamAdmin streamAdmin(RippleClient client) {
+    @Lazy
+    StreamAdmin streamAdmin(RippleClient client) {
         return new StreamAdminImpl(client.broker(), client.autoCreate());
     }
 

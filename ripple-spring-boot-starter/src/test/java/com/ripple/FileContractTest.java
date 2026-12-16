@@ -7,6 +7,7 @@ import com.ripple.tck.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.UUID;
@@ -22,7 +23,7 @@ class FileContractTest {
                             throw new AssertionError("File provider requested " + resource);
                         });
         assertInstanceOf(FileStorage.class, StorageProvider.select("file").open(context));
-        assertTrue(java.nio.file.Files.exists(file));
+        assertTrue(Files.exists(file));
         assertThrows(
                 IllegalStateException.class,
                 () ->

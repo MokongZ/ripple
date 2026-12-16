@@ -5,6 +5,7 @@ import org.postgresql.PGNotification;
 
 import java.sql.*;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -137,10 +138,10 @@ public final class PostgresStorage implements StorageEngine {
         };
     }
 
-    public java.util.List<UUID> appendBatch(java.util.List<Message> messages) {
-        List<Message> batch = java.util.List.copyOf(messages);
+    public List<UUID> appendBatch(List<Message> messages) {
+        List<Message> batch = List.copyOf(messages);
         return transaction(c -> {
-            ArrayList<UUID> ids = new java.util.ArrayList<UUID>();
+            ArrayList<UUID> ids = new ArrayList<UUID>();
             try (PreparedStatement s = c.prepareStatement(PUBLISH)) {
                 for (Message m : batch) {
                     UUID id = UUID.randomUUID();
@@ -152,7 +153,7 @@ public final class PostgresStorage implements StorageEngine {
                     ids.add(id);
                 }
             }
-            return java.util.List.copyOf(ids);
+            return List.copyOf(ids);
         });
     }
 
@@ -165,7 +166,7 @@ public final class PostgresStorage implements StorageEngine {
                == 1;
     }
 
-    public boolean reschedule(UUID id, String group, java.time.Instant due) {
+    public boolean reschedule(UUID id, String group, Instant due) {
         return execute(
                 "UPDATE ripple.delivery SET available=? WHERE id=? AND grp=? AND attempts=0 AND NOT dead AND lease IS NULL",
                 PreparedStatement::executeUpdate,
@@ -313,7 +314,7 @@ public final class PostgresStorage implements StorageEngine {
                 dead);
     }
 
-    public int purge(java.time.Instant before) {
+    public int purge(Instant before) {
         return execute(
                 """
                 WITH removed AS (
@@ -340,7 +341,7 @@ public final class PostgresStorage implements StorageEngine {
                             while (!Thread.currentThread().isInterrupted()) {
                                 try (Connection c = source.getConnection();
                                      Statement s = c.createStatement()) {
-                                    PGConnection pg = c.unwrap(org.postgresql.PGConnection.class);
+                                    PGConnection pg = c.unwrap(PGConnection.class);
                                     s.execute("LISTEN ripple_ready");
                                     try {
                                         while (!Thread.currentThread().isInterrupted()) {
@@ -376,7 +377,7 @@ public final class PostgresStorage implements StorageEngine {
         };
     }
 
-    public java.util.List<UUID> deadLetters(String topic, String group, int limit) {
+    public List<UUID> deadLetters(String topic, String group, int limit) {
         if (limit < 1) {
             throw new IllegalArgumentException();
         }
@@ -386,7 +387,7 @@ public final class PostgresStorage implements StorageEngine {
                 WHERE topic=? AND grp=? AND dead ORDER BY seq LIMIT ?
                         """,
                 s -> {
-                    ArrayList<UUID> ids = new java.util.ArrayList<UUID>();
+                    ArrayList<UUID> ids = new ArrayList<UUID>();
                     try (ResultSet r = s.executeQuery()) {
                         while (r.next()) {
                             ids.add(r.getObject(1, UUID.class));

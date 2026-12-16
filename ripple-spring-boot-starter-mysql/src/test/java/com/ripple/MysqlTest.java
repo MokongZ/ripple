@@ -13,6 +13,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.util.concurrent.*;
 
 import javax.sql.DataSource;
@@ -51,7 +52,7 @@ class MysqlTest {
                     assertEquals(0, store.pending("tx", "g", false));
                     store.append(new Message("tx", "commit"));
                     StorageEngine.Delivery delivery =
-                            store.claim("tx", "g", java.time.Duration.ofSeconds(10)).orElseThrow();
+                            store.claim("tx", "g", Duration.ofSeconds(10)).orElseThrow();
                     tx.executeWithoutResult(status -> {
                         assertTrue(store.advanceSequence(delivery, "k", 1));
                         assertTrue(store.ack(delivery));

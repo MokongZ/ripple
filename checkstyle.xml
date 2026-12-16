@@ -4,6 +4,17 @@
 <module name="Checker">
     <module name="TreeWalker">
         <module name="NeedBraces"/>
+        <!-- A lowercase package path followed by a type. Imported Outer.Inner is valid. -->
+        <module name="MatchXpath">
+            <property name="query" value="//DOT[
+                not(ancestor::IMPORT or ancestor::STATIC_IMPORT or ancestor::PACKAGE_DEF)
+                and IDENT[last()][matches(@text, '^[A-Z]')]
+                and *[1][self::IDENT or self::DOT]
+                and (every $part in *[1]/descendant-or-self::* satisfies
+                    ($part/self::DOT or $part/self::IDENT[matches(@text, '^[a-z_]')]))
+            ]"/>
+            <message key="matchxpath.match" value="Import the class and use its simple name."/>
+        </module>
         <module name="RegexpSinglelineJava">
             <property name="format" value="\bvar\b"/>
             <property name="ignoreComments" value="true"/>

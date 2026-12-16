@@ -415,7 +415,7 @@ public final class MysqlStorage implements StorageEngine {
         });
     }
 
-    public java.util.List<UUID> deadLetters(String topic, String group, int limit) {
+    public List<UUID> deadLetters(String topic, String group, int limit) {
         if (limit < 1) {
             throw new IllegalArgumentException();
         }

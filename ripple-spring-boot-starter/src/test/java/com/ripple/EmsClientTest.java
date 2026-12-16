@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -100,8 +101,8 @@ class EmsClientTest {
                             "native",
                             GroupType.CLUSTER,
                             1,
-                            java.time.Duration.ofSeconds(10),
-                            java.time.Duration.ZERO,
+                            Duration.ofSeconds(10),
+                            Duration.ZERO,
                             0,
                             d -> seen.add(d.message().payload()));
             client.create().send(Msg.builder().topic("bridge").body("legacy").build());

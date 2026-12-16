@@ -2,14 +2,18 @@ package com.ripple;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.ripple.api.SimpleConsumerFactory;
+import com.ripple.api.SimpleProducerFactory;
 import com.ripple.tck.*;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.jdbc.*;
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -17,6 +21,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
+
+import javax.sql.DataSource;
 
 @EnabledIfEnvironmentVariable(named = "RIPPLE_TEST_URL", matches = ".+")
 class PostgresTest {
@@ -172,7 +178,7 @@ class PostgresTest {
                     Thread.sleep(900);
                     assertTrue(s.claim("json", "json", lease).isEmpty());
                     assertEquals(42, bean.calls.poll(3, TimeUnit.SECONDS));
-                    org.awaitility.Awaitility.await()
+                    Awaitility.await()
                             .atMost(3, TimeUnit.SECONDS)
                             .until(() -> s.pending("json", "json", false) == 0);
                     assertEquals(0, s.pending("json", "json", true));
@@ -190,7 +196,7 @@ class PostgresTest {
             s.subscribe("wake", "g");
             CountDownLatch latch = new CountDownLatch(1);
             try (AutoCloseable listener = s.listen(latch::countDown)) {
-                org.awaitility.Awaitility.await()
+                Awaitility.await()
                         .atMost(4, TimeUnit.SECONDS)
                         .until(() -> {
                             s.append(new Message("wake", "ping"));
@@ -228,8 +234,8 @@ class PostgresTest {
     void atomicBusinessWrite() {
         runner.run(c -> {
             JdbcTemplate jdbc =
-                    new org.springframework.jdbc.core.JdbcTemplate(
-                            c.getBean(javax.sql.DataSource.class));
+                    new JdbcTemplate(
+                            c.getBean(DataSource.class));
             jdbc.execute("CREATE TABLE business_test(id int primary key)");
             StorageEngine s = c.getBean(StorageEngine.class);
             s.subscribe("atomic", "g");
@@ -274,7 +280,7 @@ class PostgresTest {
                                                         .received
                                                         .poll(4, TimeUnit.SECONDS));
                                     }
-                                    org.awaitility.Awaitility.await()
+                                    Awaitility.await()
                                             .until(() ->
                                                     store.admin().clients(Instant.EPOCH).stream()
                                                             .filter(client ->
@@ -300,7 +306,7 @@ class PostgresTest {
             Thread.sleep(1100);
             runner.withPropertyValues("ripple.retention-seconds=1")
                     .run(cleaner -> {
-                        org.awaitility.Awaitility.await()
+                        Awaitility.await()
                                 .atMost(5, TimeUnit.SECONDS)
                                 .until(() -> s.admin().find(done).isEmpty());
                         assertTrue(s.admin().trace(done).isEmpty());
@@ -314,8 +320,8 @@ class PostgresTest {
         runner.withPropertyValues("ripple.max-message-bytes=8")
                 .run(ctx -> {
                     assertSame(
-                            ctx.getBean(com.ripple.api.SimpleProducerFactory.class),
-                            ctx.getBean(com.ripple.api.SimpleConsumerFactory.class));
+                            ctx.getBean(SimpleProducerFactory.class),
+                            ctx.getBean(SimpleConsumerFactory.class));
                     EmsClientTest.check(ctx.getBean(DefaultBroker.class));
                 });
     }
@@ -326,8 +332,8 @@ class PostgresTest {
                 .run(ctx -> {
                     RippleTemplate template = ctx.getBean(RippleTemplate.class);
                     JdbcTemplate jdbc =
-                            new org.springframework.jdbc.core.JdbcTemplate(
-                                    ctx.getBean(javax.sql.DataSource.class));
+                            new JdbcTemplate(
+                                    ctx.getBean(DataSource.class));
                     List<UUID> ids =
                             template.sendBatch(
                                     List.of(
@@ -336,11 +342,10 @@ class PostgresTest {
                     for (int i = 0; i < ids.size(); i++) {
                         UUID id = ids.get(i);
                         int expected = i == 0 ? 10 : 2;
-                        org.awaitility.Awaitility.await()
+                        Awaitility.await()
                                 .atMost(5, TimeUnit.SECONDS)
                                 .ignoreException(
-                                        org.springframework.dao.EmptyResultDataAccessException
-                                                .class)
+                                        EmptyResultDataAccessException.class)
                                 .untilAsserted(() -> {
                                     Double seconds =
                                             jdbc.queryForObject(
@@ -411,10 +416,10 @@ class PostgresTest {
     }
 
     static class TxConsumer {
-        final org.springframework.jdbc.core.JdbcTemplate db;
+        final JdbcTemplate db;
 
-        TxConsumer(javax.sql.DataSource source) {
-            db = new org.springframework.jdbc.core.JdbcTemplate(source);
+        TxConsumer(DataSource source) {
+            db = new JdbcTemplate(source);
             db.execute("CREATE TABLE consumed_test (id text primary key)");
         }
 
@@ -434,7 +439,7 @@ class PostgresTest {
                     StorageEngine store = c.getBean(StorageEngine.class);
                     UUID stale = store.append(new Message("tx-consume", "stale"));
                     store.append(new Message("tx-consume", "success"));
-                    org.awaitility.Awaitility.await()
+                    Awaitility.await()
                             .until(() -> store.pending("tx-consume", "tx", false) == 0);
                     assertEquals(List.of(stale), store.deadLetters("tx-consume", "tx", 10));
                     assertEquals(
@@ -466,14 +471,14 @@ class PostgresTest {
                     StorageEngine store = c.getBean(StorageEngine.class);
                     List<String> received = c.getBean(SequencedConsumer.class).applied;
                     UUID second = store.append(new Message("seq", "two").sequenced("a", 2));
-                    org.awaitility.Awaitility.await()
+                    Awaitility.await()
                             .until(() ->
                                     store.admin().trace(second).stream()
                                             .anyMatch(e -> e.action().equals("RETRY")));
                     assertTrue(received.isEmpty());
                     store.append(new Message("seq", "one").sequenced("a", 1));
                     store.append(new Message("seq", "duplicate").sequenced("a", 1));
-                    org.awaitility.Awaitility.await()
+                    Awaitility.await()
                             .until(() -> store.pending("seq", "seq", false) == 0);
                     assertEquals(List.of("one", "two"), received);
                     assertEquals(0, store.pending("seq", "seq", true));

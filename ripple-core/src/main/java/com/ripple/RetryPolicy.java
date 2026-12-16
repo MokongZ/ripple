@@ -1,20 +1,23 @@
 package com.ripple;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
 
 public record RetryPolicy(
         Duration initial,
         int multiplier,
         Duration maximum,
         Mode mode,
-        java.util.List<Duration> ladder) {
+        List<Duration> ladder) {
     // Apache RocketMQ PushConsumer: unordered retry intervals, in seconds.
     private static final int[] LEVELS = {
             10, 30, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 1200, 1800, 3600, 7200
     };
 
     public RetryPolicy(Duration initial, int multiplier, Duration maximum, Mode mode) {
-        this(initial, multiplier, maximum, mode, java.util.List.of());
+        this(initial, multiplier, maximum, mode, List.of());
     }
 
     public RetryPolicy(Duration initial, int multiplier, Duration maximum) {
@@ -25,12 +28,12 @@ public record RetryPolicy(
         if (initial.isNegative() || multiplier < 1 || maximum.compareTo(initial) < 0) {
             throw new IllegalArgumentException("Invalid retry policy");
         }
-        java.util.Objects.requireNonNull(mode);
+        Objects.requireNonNull(mode);
         if (mode == Mode.ROCKETMQ && multiplier != 1) {
             throw new IllegalArgumentException(
                     "ROCKETMQ cannot be combined with a retry multiplier");
         }
-        ladder = java.util.List.copyOf(ladder);
+        ladder = List.copyOf(ladder);
         for (Duration step : ladder) {
             if (step.isNegative()) {
                 throw new IllegalArgumentException("Negative retry step");
@@ -48,7 +51,7 @@ public record RetryPolicy(
                 1,
                 Duration.ofMillis(Long.MAX_VALUE),
                 Mode.BACKOFF,
-                java.util.Arrays.stream(millis).mapToObj(Duration::ofMillis).toList());
+                Arrays.stream(millis).mapToObj(Duration::ofMillis).toList());
     }
 
     public static RetryPolicy rocketMq(Duration orderedInterval) {

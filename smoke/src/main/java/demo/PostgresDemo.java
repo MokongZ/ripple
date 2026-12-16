@@ -8,6 +8,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.*;
 
 @SpringBootApplication
@@ -23,11 +24,11 @@ public class PostgresDemo {
             template.sendOrderly("smoke", "key", "first");
             template.sendOrderly("smoke", "key", "second");
             template.sendDelayed("smoke", "delayed", Duration.ofMillis(500));
-            ArrayList<String> bodies = new java.util.ArrayList<String>();
+            ArrayList<String> bodies = new ArrayList<String>();
             for (int i = 0; i < 4; i++) {
                 bodies.add(results.poll(3, TimeUnit.SECONDS));
             }
-            if (!bodies.containsAll(java.util.List.of("normal", "first", "second", "delayed"))
+            if (!bodies.containsAll(List.of("normal", "first", "second", "delayed"))
                     || bodies.indexOf("first") >= bodies.indexOf("second")) {
                 throw new IllegalStateException("Unexpected deliveries " + bodies);
             }

@@ -1,9 +1,11 @@
 package com.ripple;
 
 import java.time.Duration;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 public record RippleWorker(
@@ -63,7 +65,7 @@ public record RippleWorker(
     }
 
     public RippleWorker {
-        java.util.Objects.requireNonNull(handler);
+        Objects.requireNonNull(handler);
         if (lease.toMillis() < 3 || policy == null || maxRetries < 0) {
             throw new IllegalArgumentException("Invalid consumer policy");
         }
@@ -90,7 +92,7 @@ public record RippleWorker(
         StorageEngine.Delivery d = next.get();
         long start = System.nanoTime();
         long period = lease.toMillis() / 3;
-        AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+        AtomicBoolean done = new AtomicBoolean();
         ScheduledFuture<?> renew =
                 scheduler == null
                         ? null
@@ -219,7 +221,7 @@ public record RippleWorker(
         run(wake, () -> true);
     }
 
-    public void run(Semaphore wake, java.util.function.BooleanSupplier active) {
+    public void run(Semaphore wake, BooleanSupplier active) {
         while (active.getAsBoolean() && !Thread.currentThread().isInterrupted()) {
             try {
                 if (poll()) {

@@ -4,9 +4,14 @@ import com.fasterxml.jackson.databind.JavaType;
 import com.ripple.api.GroupType;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.*;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.ReflectionUtils;
 
 import java.lang.reflect.*;
 import java.time.Duration;
@@ -38,7 +43,7 @@ public final class RippleListeners implements SmartLifecycle {
         AutowireCapableBeanFactory factory = context.getAutowireCapableBeanFactory();
         if (!(factory
                 instanceof
-                org.springframework.beans.factory.config.ConfigurableListableBeanFactory beans)) {
+                ConfigurableListableBeanFactory beans)) {
             throw new IllegalStateException("Expected configurable bean factory");
         }
         for (String name : beans.getSingletonNames()) {
@@ -59,7 +64,7 @@ public final class RippleListeners implements SmartLifecycle {
                             "Invalid or duplicate @RippleListener " + target);
                 }
                 Method method = AopUtils.selectInvocableMethod(target, bean.getClass());
-                org.springframework.util.ReflectionUtils.makeAccessible(method);
+                ReflectionUtils.makeAccessible(method);
                 JavaType type = json.mapper().constructType(target.getGenericParameterTypes()[0]);
                 GroupType mode = a.broadcast() ? GroupType.BROADCASTING : GroupType.CLUSTER;
                 long[] steps = a.retryIntervalsMillis();
@@ -82,11 +87,10 @@ public final class RippleListeners implements SmartLifecycle {
                 TransactionTemplate tx = a.transactional() ? transaction() : null;
                 if (tx != null
                     && (target.isAnnotationPresent(
-                        org.springframework.scheduling.annotation.Async.class)
+                        Async.class)
                         || target.getDeclaringClass()
                                 .isAnnotationPresent(
-                                        org.springframework.scheduling.annotation.Async
-                                                .class))) {
+                                        Async.class))) {
                     throw new IllegalArgumentException("Transactional listener cannot be async");
                 }
                 DeliveryHandler handler =
@@ -180,24 +184,24 @@ public final class RippleListeners implements SmartLifecycle {
         return broker.storage().advanceSequence(d, stream, number);
     }
 
-    private org.springframework.transaction.support.TransactionTemplate transaction() {
+    private TransactionTemplate transaction() {
         DataSource source = context.getBean(RippleAutoConfiguration.class).transactionSource();
         if (!(source
                 instanceof
-                org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy proxy)
+                TransactionAwareDataSourceProxy proxy)
                 || !broker.storage().usesResource(source)) {
             throw new IllegalStateException(
                     "Transactional delivery requires the auto-configured JDBC storage");
         }
         PlatformTransactionManager manager =
-                context.getBean(org.springframework.transaction.PlatformTransactionManager.class);
+                context.getBean(PlatformTransactionManager.class);
         if (!(manager
                 instanceof
-                org.springframework.jdbc.datasource.DataSourceTransactionManager jdbc)
+                DataSourceTransactionManager jdbc)
             || jdbc.getDataSource() != proxy.getTargetDataSource()) {
             throw new IllegalStateException("Use the same JDBC transaction manager as RippleMQ");
         }
-        return new org.springframework.transaction.support.TransactionTemplate(manager);
+        return new TransactionTemplate(manager);
     }
 
     public synchronized void stop() {

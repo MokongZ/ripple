@@ -3,17 +3,22 @@ package com.ripple;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import com.ripple.api.GroupType;
+
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 class ReliabilityTest {
     @Test
@@ -29,7 +34,7 @@ class ReliabilityTest {
                     DefaultBroker broker = c.getBean(DefaultBroker.class);
                     SimpleMeterRegistry registry = c.getBean(SimpleMeterRegistry.class);
                     CopyOnWriteArrayList<RippleObserver.Event> received =
-                            new java.util.concurrent.CopyOnWriteArrayList<RippleObserver.Event>();
+                            new CopyOnWriteArrayList<RippleObserver.Event>();
                     broker.observe(e -> {
                         throw new IllegalStateException();
                     });
@@ -37,7 +42,7 @@ class ReliabilityTest {
                     broker.subscribe(
                             "metrics",
                             "g",
-                            com.ripple.api.GroupType.CLUSTER,
+                            GroupType.CLUSTER,
                             1,
                             Duration.ofSeconds(5),
                             Duration.ZERO,
@@ -45,7 +50,7 @@ class ReliabilityTest {
                             d -> {
                             });
                     broker.send(new Message("metrics", "test").header("traceId", "abc"));
-                    org.awaitility.Awaitility.await()
+                    Awaitility.await()
                             .until(() ->
                                     received.stream()
                                             .anyMatch(e ->
@@ -77,7 +82,7 @@ class ReliabilityTest {
         UUID id = storage.append(new Message("fault", "data"));
         StorageEngine proxy =
                 (StorageEngine)
-                        java.lang.reflect.Proxy.newProxyInstance(
+                        Proxy.newProxyInstance(
                                 getClass().getClassLoader(),
                                 new Class<?>[]{StorageEngine.class},
                                 (obj, method, args) -> {
@@ -104,14 +109,14 @@ class ReliabilityTest {
     @Test
     void drainBeforeShutdown(@TempDir Path dir) throws Exception {
         FileStorage storage = new FileStorage(dir.resolve("close.db"));
-        CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
-        CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
         try (DefaultBroker broker = new DefaultBroker(storage)) {
             DefaultBroker.Subscription sub =
                     broker.subscribe(
                             "drain",
                             "g",
-                            com.ripple.api.GroupType.CLUSTER,
+                            GroupType.CLUSTER,
                             1,
                             Duration.ofSeconds(1),
                             Duration.ZERO,
@@ -119,19 +124,19 @@ class ReliabilityTest {
                             d -> {
                                 entered.countDown();
                                 try {
-                                    release.await(4, java.util.concurrent.TimeUnit.SECONDS);
+                                    release.await(4, TimeUnit.SECONDS);
                                 } catch (InterruptedException e) {
                                     throw new IllegalStateException(e);
                                 }
                             });
             broker.send(new Message("drain", "first"));
-            assertTrue(entered.await(3, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
             broker.send(new Message("drain", "second"));
             CompletableFuture<Void> stop =
-                    java.util.concurrent.CompletableFuture.runAsync(broker::stop);
-            org.awaitility.Awaitility.await().until(() -> !sub.isRunning());
+                    CompletableFuture.runAsync(broker::stop);
+            Awaitility.await().until(() -> !sub.isRunning());
             release.countDown();
-            stop.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            stop.get(5, TimeUnit.SECONDS);
             assertEquals(1, storage.pending("drain", "g", false));
             assertEquals(0, storage.pending("drain", "g", true));
         }

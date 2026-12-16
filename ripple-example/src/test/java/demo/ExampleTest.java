@@ -11,6 +11,8 @@ import java.nio.file.Path;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 
+import javax.sql.DataSource;
+
 class ExampleTest {
     @Test
     void runWithoutDatabaseServer(@TempDir Path temp) throws Exception {
@@ -18,7 +20,7 @@ class ExampleTest {
         try (ConfigurableApplicationContext app =
                      SpringApplication.run(
                              Example.class, "--ripple.storage.path=" + temp.resolve("demo.db"))) {
-            assertTrue(app.getBeansOfType(javax.sql.DataSource.class).isEmpty());
+            assertTrue(app.getBeansOfType(DataSource.class).isEmpty());
             BlockingQueue<Example.Order> queue = app.getBean(Example.class).received;
             assertEquals(new Example.Order(42, "created"), queue.poll(5, TimeUnit.SECONDS));
             assertEquals(new Example.Order(42, "paid"), queue.poll(5, TimeUnit.SECONDS));

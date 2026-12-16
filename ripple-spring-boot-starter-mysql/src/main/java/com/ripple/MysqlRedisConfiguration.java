@@ -7,6 +7,7 @@ import org.redisson.api.RTopic;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.config.Config;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -20,6 +21,7 @@ import java.util.function.IntSupplier;
 @AutoConfiguration
 @ConditionalOnProperty(name = "ripple.storage.mysql.redis-url")
 public class MysqlRedisConfiguration {
+
     @Bean(destroyMethod = "shutdown")
     @Lazy
     RedissonClient rippleRedisson(Environment env) {
@@ -34,8 +36,7 @@ public class MysqlRedisConfiguration {
     @Bean
     @Lazy
     RedisSupport rippleRedisSupport(
-            @org.springframework.beans.factory.annotation.Qualifier("rippleRedisson")
-            RedissonClient client,
+            @Qualifier("rippleRedisson") RedissonClient client,
             Environment env) {
         return new RedisSupport(client, namespace(env));
     }
@@ -49,8 +50,7 @@ public class MysqlRedisConfiguration {
     MysqlCoordination mysqlCoordination(
             RedisSupport redis,
             Environment env,
-            @org.springframework.beans.factory.annotation.Qualifier("rippleRedisson")
-            RedissonClient client) {
+            @Qualifier("rippleRedisson") RedissonClient client) {
         RTopic topic = client.getTopic(namespace(env) + ":wake", StringCodec.INSTANCE);
         boolean notifications = env.getProperty("ripple.notifications", Boolean.class, false);
         return new MysqlCoordination() {

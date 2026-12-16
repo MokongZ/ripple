@@ -1,6 +1,8 @@
 package com.ripple;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -15,7 +17,7 @@ public interface StorageEngine {
     UUID append(Message message);
 
     /** Implementations must commit the entire batch or none of it. */
-    default java.util.List<UUID> appendBatch(java.util.List<Message> messages) {
+    default List<UUID> appendBatch(List<Message> messages) {
         throw new UnsupportedOperationException("Atomic batch unavailable");
     }
 
@@ -24,7 +26,7 @@ public interface StorageEngine {
         throw new UnsupportedOperationException("Cancellation unavailable");
     }
 
-    default boolean reschedule(UUID id, String group, java.time.Instant due) {
+    default boolean reschedule(UUID id, String group, Instant due) {
         throw new UnsupportedOperationException("Rescheduling unavailable");
     }
 
@@ -60,11 +62,11 @@ public interface StorageEngine {
 
     boolean redrive(UUID id, String group);
 
-    java.util.List<UUID> deadLetters(String topic, String group, int limit);
+    List<UUID> deadLetters(String topic, String group, int limit);
 
     long pending(String topic, String group, boolean dead);
 
-    int purge(java.time.Instant before);
+    int purge(Instant before);
 
     record Delivery(UUID id, String group, UUID lease, Message message, int attempt, long offset) {
         public Delivery(UUID id, String group, UUID lease, Message message, int attempt) {
