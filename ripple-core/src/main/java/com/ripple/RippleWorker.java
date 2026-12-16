@@ -222,6 +222,10 @@ public record RippleWorker(
     }
 
     public void run(Semaphore wake, BooleanSupplier active) {
+        run(wake, active, Duration.ofMillis(200));
+    }
+
+    public void run(Semaphore wake, BooleanSupplier active, Duration idlePoll) {
         while (active.getAsBoolean() && !Thread.currentThread().isInterrupted()) {
             try {
                 if (poll()) {
@@ -231,7 +235,7 @@ public record RippleWorker(
                 LOG.log(System.Logger.Level.ERROR, "Polling failed", failure);
             }
             try {
-                wake.tryAcquire(200, TimeUnit.MILLISECONDS);
+                wake.tryAcquire(idlePoll.toMillis(), TimeUnit.MILLISECONDS);
             } catch (InterruptedException stop) {
                 Thread.currentThread().interrupt();
             }

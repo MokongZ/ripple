@@ -1,6 +1,30 @@
 {
   "properties": [
     {
+      "name": "ripple.idle-poll-millis",
+      "type": "java.lang.Long",
+      "description": "消费者空闲时轮询存储的等待间隔（毫秒）。",
+      "defaultValue": 200
+    },
+    {
+      "name": "ripple.heartbeat-seconds",
+      "type": "java.lang.Long",
+      "description": "监听器上报心跳与刷新活跃时间的间隔（秒）。",
+      "defaultValue": 10
+    },
+    {
+      "name": "ripple.purge-interval-seconds",
+      "type": "java.lang.Long",
+      "description": "启用 ripple.retention-seconds 后执行清理任务的周期（秒）。",
+      "defaultValue": 60
+    },
+    {
+      "name": "ripple.shutdown-timeout-seconds",
+      "type": "java.lang.Long",
+      "description": "停止 Broker 时等待在途消费任务结束的最长时间（秒）。",
+      "defaultValue": 5
+    },
+    {
       "name": "ripple.enabled",
       "type": "java.lang.Boolean",
       "description": "是否启用 RippleMQ 自动配置、监听器与指标。",

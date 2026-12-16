@@ -19,6 +19,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     private final RippleAdmin.Rule rule;
     private final boolean notifications;
     private final long retention;
+    private final BrokerTiming timing;
     private final Map<UUID, Subscription> clients = new ConcurrentHashMap<>();
     private final List<RippleObserver> observers = new CopyOnWriteArrayList<>();
     private final RippleObserver events =
@@ -58,9 +59,28 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
             boolean notifications,
             long retention,
             RippleAdmin.Rule rule) {
+        this(
+                storage,
+                instance,
+                maxBytes,
+                notifications,
+                retention,
+                rule,
+                BrokerTiming.DEFAULT);
+    }
+
+    public DefaultBroker(
+            StorageEngine storage,
+            String instance,
+            int maxBytes,
+            boolean notifications,
+            long retention,
+            RippleAdmin.Rule rule,
+            BrokerTiming timing) {
         this.rule = Objects.requireNonNull(rule);
         this.storage = Objects.requireNonNull(storage);
         this.instance = Objects.requireNonNull(instance);
+        this.timing = Objects.requireNonNull(timing);
         if (maxBytes <= 0 || retention < 0) {
             throw new IllegalArgumentException("Invalid broker limits");
         }
@@ -161,17 +181,18 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         maintenance =
                 Executors.newSingleThreadScheduledExecutor(
                         new NamedThreadFactory("ripple-maintenance"));
+        long heartbeat = timing.heartbeat().toMillis();
         maintenance.scheduleWithFixedDelay(
                 () -> clients.values().forEach(client -> guarded(client::renew)),
-                10,
-                10,
-                TimeUnit.SECONDS);
+                heartbeat,
+                heartbeat,
+                TimeUnit.MILLISECONDS);
         if (retention > 0) {
             maintenance.scheduleWithFixedDelay(
                     () -> guarded(() -> storage.purge(Instant.now().minusSeconds(retention))),
-                    1,
-                    60,
-                    TimeUnit.SECONDS);
+                    1000,
+                    timing.purgeInterval().toMillis(),
+                    TimeUnit.MILLISECONDS);
         }
         started = true;
     }
@@ -240,7 +261,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         maintenance.shutdownNow();
         List<DefaultBroker.Subscription> active = List.copyOf(clients.values());
         active.forEach(Subscription::quiesce);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        long deadline = System.nanoTime() + timing.shutdownTimeout().toNanos();
         active.forEach(client -> client.drain(deadline));
         timers.shutdownNow();
         if (listener != null) {
@@ -285,7 +306,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
 
         private void launch() {
             for (Semaphore signal : signals) {
-                pool.execute(() -> worker.run(signal, () -> running));
+                pool.execute(() -> worker.run(signal, () -> running, timing.idlePoll()));
             }
         }
 
@@ -315,7 +336,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
 
         public void close() {
             quiesce();
-            drain(System.nanoTime() + TimeUnit.SECONDS.toNanos(5));
+            drain(System.nanoTime() + timing.shutdownTimeout().toNanos());
         }
 
         private void drain(long deadline) {
