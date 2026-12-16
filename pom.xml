@@ -26,5 +26,8 @@
         <module>ripple-core</module>
         <module>ripple-storage-postgresql</module>
         <module>ripple-spring-boot-starter</module>
+        <module>ripple-storage-mysql</module>
+        <module>ripple-redis</module>
+        <module>ripple-spring-boot-starter-mysql</module>
     </modules>
 </project>

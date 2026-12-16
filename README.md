@@ -1,8 +1,6 @@
 # RippleMQ 0.2.0-SNAPSHOT
 
-[EMS 迁移说明和逐类映射](MIGRATION.md)
-
-Java 17 嵌入式消息队列，适配 Spring Boot 3.5。默认 Starter 使用 PostgreSQL，单机可改用 SQLite 文件。无需独立 Broker、Redis 或 Quartz。
+Java 17 嵌入式消息队列，适配 Spring Boot 3.5。默认 Starter 使用 PostgreSQL，也可选择 MySQL 或单机 SQLite 文件。无需独立 Broker、Redis 或 Quartz。
 
 ## 立即体验
 
@@ -51,24 +49,56 @@ template.sendAsync(message, producerExecutor);
 
 纯文本也可直接用 send(topic, body)、sendOrderly(topic, key, body)、sendDelayed(topic, body, duration)。纯生产应用必须先用 storage.subscribe(topic, group) 注册所有目标组，或先启动消费者。无订阅会拒绝写入，新组不补历史消息。同一应用内每个主题和组只声明一个方法，用 concurrency 控制并行度。不要给持久化监听器标 @Async，方法返回即视为成功。
 
+## MySQL 与可选 Redis
+
+使用 MySQL 8.4 时，将默认 Starter 换成以下依赖。在目标库执行一次 [ripple-mysql.sql](ripple-storage-mysql/src/main/resources/ripple-mysql.sql)，创建独立的 `ripple_*` 表和视图。不会读取或导入 EMS 旧表。主题最长 191 个字符，组名、顺序键和序列键最长 255 个字符，区分大小写。
+
+```xml
+<dependency>
+    <groupId>com.ripple</groupId>
+    <artifactId>ripple-spring-boot-starter-mysql</artifactId>
+    <version>0.2.0-SNAPSHOT</version>
+</dependency>
+```
+
+```properties
+spring.datasource.url=jdbc:mysql://localhost:3306/ripple
+spring.datasource.username=${MYSQL_USER}
+spring.datasource.password=${MYSQL_PASSWORD}
+ripple.storage.type=mysql
+```
+
+只用 MySQL 即可收发消息。需要跨实例唤醒和清理任务互斥时，再添加以下配置。同一集群使用相同命名空间，不同环境请分开。启用后启动时需要能连接 Redis。
+
+```properties
+ripple.storage.mysql.redis-url=redis://localhost:6379
+ripple.storage.mysql.redis-password=${REDIS_PASSWORD}
+ripple.storage.mysql.redis-namespace=ripple-dev
+ripple.notifications=true
+```
+
+Redis Pub/Sub 在提交后唤醒消费者，丢失通知时由轮询补偿。消息、租约、消费进度和严格顺序位点均由 InnoDB 保存。Redis 插件还提供可注入的 `com.ripple.redis.RedisClient`（缓存与原子计数器）和 `StreamLock`（分布式锁）。如需完全移除 Redisson 依赖，直接组合 `ripple-spring`、`ripple-storage-mysql` 和 `spring-boot-starter-jdbc`。
+
+集成测试只使用隔离空库。执行上述建表脚本，为测试用户 `ripple` 配置 `RIPPLE_MYSQL_TEST_URL` 和 `RIPPLE_MYSQL_TEST_PASS`。要验证跨实例唤醒，再配置独立 Redis 的 `RIPPLE_REDIS_TEST_URL` 和 `RIPPLE_REDIS_TEST_PASS`。运行 `mvn -pl ripple-spring-boot-starter-mysql -am test`。未提供对应 URL 时跳过相关用例。
+
 ## 事务和同步语义
 
 - send 返回 UUID，表示写入成功。若有外层事务，以最终提交为准。sendAsync 使用调用者提供的线程池，不传播 Spring 事务。两者都不等待业务消费结果。
 - 本地同步和异步事件使用 Spring 原生 @EventListener 与 @EnableAsync、@Async。仅显式发布 `publisher.publishEvent(new RippleEventBridge.Outbox(message))` 会触发持久化桥接。
-- PostgreSQL 下，可在 @Transactional 方法中直接 send 或同步发布 Outbox，与业务 JDBC 写入共享同一数据源和事务管理器。请保持默认同步事件分发并传播异常。文件插件不加入外层业务事务。
+- PostgreSQL 或 MySQL 下，可在 @Transactional 方法中直接 send 或同步发布 Outbox，与业务 JDBC 写入共享同一数据源和事务管理器。请保持默认同步事件分发并传播异常。文件插件不加入外层业务事务。
 - 同主题同键按存储写入顺序串行投递。并发发送不存在调用顺序保证。延时、重试或死信队头会阻塞同键。延时时间为最早可投递时间，需保证应用和数据库时钟同步。
 
 ## 运行维护
 
 - 至少一次投递，按消息 ID 或业务键幂等。监听器运行时每隔约三分之一租期续租。进程宕机、网络中断或长暂停可能导致重复执行。自动监听器默认重试 3 次，超限进入死信。进程崩溃后由租约恢复。
 - 使用 StorageEngine 的 pending(topic, group, false) 查询未完成数量，true 查询死信。deadLetters(topic, group, limit) 取得 ID，排障后 redrive(id, group) 重置尝试次数并重新入队。
-- PostgreSQL 确认后保留消息主体，按需定时调用 purge(截止Instant) 清除创建早于截止时间且所有组已完成的消息。文件模式确认后删除该组投递记录，保留独立历史。
+- PostgreSQL 和 MySQL 确认后保留消息主体，按需定时调用 purge(截止Instant) 清除创建早于截止时间且所有组已完成的消息。文件模式确认后删除该组投递记录，保留独立历史。
 - 消费者默认每 200 ms 空闲轮询。配置 ripple.notifications=true 启用 PostgreSQL LISTEN 唤醒，需要为长连接额外预留一个连接池槽位，断线时仍有轮询。ripple.enabled=false 关闭自动配置。
 - 手工运行 RippleWorker 时需自行管理执行线程。六参数构造器不启用自动续租，需要续租时传入 maxRetries 和 ScheduledExecutorService。
 
 ## 存储插件
 
-文件模式引入同版本 ripple-spring 和 ripple-storage-file，示例见 [pom.xml](ripple-example/pom.xml)。ripple.storage.path 默认 ripple.db。使用本机可写路径，SQLite 适合单机低并发。仅一个插件时自动加载，多个时必须配置 ripple.storage.type 为 postgresql 或 file。可提供自定义 StorageEngine Bean，或实现 StorageProvider 并通过 META-INF/services/com.ripple.StorageProvider 注册。脱离 Spring 可直接构造 RippleTemplate 和 RippleWorker。
+文件模式引入同版本 ripple-spring 和 ripple-storage-file，示例见 [pom.xml](ripple-example/pom.xml)。ripple.storage.path 默认 ripple.db。使用本机可写路径，SQLite 适合单机低并发。仅一个插件时自动加载，多个时必须配置 ripple.storage.type 为 postgresql、mysql 或 file。可提供自定义 StorageEngine Bean，或实现 StorageProvider 并通过 META-INF/services/com.ripple.StorageProvider 注册。脱离 Spring 可直接构造 RippleTemplate 和 RippleWorker。
 
 ## 验证范围
 
@@ -132,7 +162,7 @@ boolean moved = template.reschedule(ids.get(1), "points", Instant.now().plusSeco
 boolean cancelled = template.cancel(ids.get(1), "points");
 ```
 
-- PostgreSQL 同步 sendBatch 加入相同数据源上的 Spring JDBC 事务。SQLite 使用单个文件事务。sendBatchAsync(batch, executor) 复制输入列表并在指定执行器内发送，不继承调用线程事务。批次必须非空，各主题必须已订阅。第三方插件未实现扩展时会抛 UnsupportedOperationException。
+- PostgreSQL 和 MySQL 同步 sendBatch 加入相同数据源上的 Spring JDBC 事务。SQLite 使用单个文件事务。sendBatchAsync(batch, executor) 复制输入列表并在指定执行器内发送，不继承调用线程事务。批次必须非空，各主题必须已订阅。第三方插件未实现扩展时会抛 UnsupportedOperationException。
 - sendAt(topic, body, instant) 指定绝对时间。cancel 和 reschedule 只作用于一个组当前轮次尚未认领的投递，返回 false 表示未更改。已处理、正在执行、等待失败重试或死信状态均不可改。取消队头会释放后续同键消息。改期仅修改该组的下次可见时间。历史记录和 Message.deliverAt 保留原计划，人工重置位点会按原计划重建，包括此前取消的消息。
 - 监听器可使用 @RippleListener(topic="orders", group="points", maxRetries=5, retryMillis=1000, retryMultiplier=2, maxRetryMillis=8000)。依次等待 1、2、4、8、8 秒，仍失败则进入死信。默认倍率 1 保持固定间隔。失败重试和死信仍会阻塞同键队头，其他键可继续消费。
 
@@ -163,7 +193,7 @@ public void apply(String payload) {
 
 发送端用 template.send(new Message("balances", body).sequenced("account-42", 1))。业务端为每个流提供从 1 开始连续且不复用的序号。启用 strictSequence 时，主题、消费组、流共同定位游标。游标变更、业务 JDBC 写入和租约 ACK 共同提交。重复序号直接确认，缺号时回滚等待重试，次数耗尽进入死信。补齐前序后再 redrive 缺口消息。重放和删除订阅不会清空游标，全量重建请使用新组。不得混用 ordered、标签过滤或 SKIP。
 
-transactional 可单独启用。仅支持默认 PostgreSQL 插件与同一个 DataSourceTransactionManager。请勿使用异步监听、另开事务或切换数据源。HTTP 等事务外副作用仍需幂等。SQLite 不支持该事务选项。连接池需为续租、维护及通知留出额外连接。
+transactional 可单独启用。支持 PostgreSQL 和 MySQL 插件，需共用同一个 DataSourceTransactionManager。请勿使用异步监听、另开事务或切换数据源。HTTP 等事务外副作用仍需幂等。SQLite 不支持该事务选项。连接池需为续租、维护及通知留出额外连接。
 
 ### 失败处置
 

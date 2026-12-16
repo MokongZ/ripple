@@ -46,9 +46,17 @@ public abstract class JdbcAdmin implements RippleAdmin {
         });
     }
 
+    protected String createTopicSql() {
+        return "INSERT INTO #catalog(topic) VALUES (?) ON CONFLICT DO NOTHING";
+    }
+
+    protected String heartbeatSql() {
+        return "INSERT INTO #clients VALUES(?,?,?,?) ON CONFLICT(topic,grp,instance) DO UPDATE SET stamp=excluded.stamp";
+    }
+
     public void createTopic(String topic) {
         if(topic.isBlank()) throw new IllegalArgumentException();
-        transaction(c->update(c,"INSERT INTO #catalog(topic) VALUES (?) ON CONFLICT DO NOTHING",topic));
+        transaction(c->update(c,createTopicSql(),topic));
     }
 
     public void rule(String topic,Rule rule) {
@@ -142,7 +150,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
     }
 
     public void heartbeat(String topic,String group,String instance) {
-        transaction(c->update(c,"INSERT INTO #clients VALUES(?,?,?,?) ON CONFLICT(topic,grp,instance) DO UPDATE SET stamp=excluded.stamp",
+        transaction(c->update(c,heartbeatSql(),
                 topic,group,instance,System.currentTimeMillis()));
     }
 
