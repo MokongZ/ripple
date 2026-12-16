@@ -1,0 +1,98 @@
+{
+  "properties": [
+    {
+      "name": "ripple.enabled",
+      "type": "java.lang.Boolean",
+      "description": "是否启用 RippleMQ 自动配置、监听器与指标。",
+      "defaultValue": true
+    },
+    {
+      "name": "ripple.instance-id",
+      "type": "java.lang.String",
+      "description": "当前实例唯一标识，用于广播订阅；同一 ID 的多个进程会竞争消费，需重启保持不变。",
+      "defaultValue": ""
+    },
+    {
+      "name": "ripple.max-message-bytes",
+      "type": "java.lang.Integer",
+      "description": "单条消息体允许的最大字节数。",
+      "defaultValue": 4194304
+    },
+    {
+      "name": "ripple.notifications",
+      "type": "java.lang.Boolean",
+      "description": "启用存储通知唤醒（PostgreSQL LISTEN 或 MySQL 的 Redis 发布订阅），减少空闲轮询延迟；断线时仍保留轮询。",
+      "defaultValue": false
+    },
+    {
+      "name": "ripple.retention-seconds",
+      "type": "java.lang.Long",
+      "description": "已确认消息的自动清理阈值秒数，0 表示关闭；正数时按消息创建时间清除所有组都已完成的历史。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.rule",
+      "type": "com.ripple.RippleAdmin$Rule",
+      "description": "新建主题与订阅时使用的默认访问规则。",
+      "defaultValue": "FULL"
+    },
+    {
+      "name": "ripple.client.auto-create",
+      "type": "java.lang.Boolean",
+      "description": "客户端发送或订阅时是否自动创建缺失的主题与消费组。",
+      "defaultValue": true
+    },
+    {
+      "name": "ripple.client.max-retries",
+      "type": "java.lang.Integer",
+      "description": "监听器默认最大重试次数，超过后进入死信。",
+      "defaultValue": 3
+    },
+    {
+      "name": "ripple.storage.type",
+      "type": "java.lang.String",
+      "description": "存储插件类型：postgresql、mysql 或 file。仅存在一个插件时可留空自动选择。",
+      "defaultValue": ""
+    }
+  ],
+  "hints": [
+    {
+      "name": "ripple.rule",
+      "values": [
+        {
+          "value": "FULL",
+          "description": "允许发送、订阅与消费。"
+        },
+        {
+          "value": "WRITE",
+          "description": "仅允许发送。"
+        },
+        {
+          "value": "READ",
+          "description": "仅允许消费。"
+        },
+        {
+          "value": "DENY",
+          "description": "拒绝发送与新认领。"
+        }
+      ]
+    },
+    {
+      "name": "ripple.storage.type",
+      "values": [
+        {
+          "value": "postgresql",
+          "description": "PostgreSQL 存储插件。"
+        },
+        {
+          "value": "mysql",
+          "description": "MySQL 存储插件。"
+        },
+        {
+          "value": "file",
+          "description": "SQLite 文件存储插件。"
+        }
+      ]
+    }
+  ]
+}
