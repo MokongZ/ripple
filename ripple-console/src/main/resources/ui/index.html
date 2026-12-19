@@ -29,7 +29,12 @@
 <form id="lookup"><input id="uuid" placeholder="输入消息 UUID" aria-label="消息 UUID" required><button>查轨迹</button></form></div>
 <section class="panel"><div class="bar"><h2>消费组</h2><span class="spacer"></span><span>点击死信数量查看详情</span></div><div id="groups"></div></section>
 <section id="deadPanel" class="panel" hidden><div class="bar"><h2 id="deadTitle"></h2><span class="spacer"></span><button id="hideDead">关闭</button></div><div id="dead"></div></section>
-<section class="panel"><div class="bar"><h2>消息历史</h2><span class="spacer"></span><button id="prev">上一页</button><button id="next">下一页</button></div><div id="messages"></div></section>
+<section class="panel"><div class="bar"><h2>消息历史</h2><span class="spacer"></span><button id="prev">上一页</button><button id="next">下一页</button></div>
+<form class="bar" id="filter">
+<select id="field" aria-label="查询字段"><option value="businessKey">业务 Key</option><option value="traceId">Trace ID</option></select>
+<input id="value" aria-label="查询值" placeholder="输入完整值" autocomplete="off">
+<button>查询</button><button type="button" id="clear">清除</button>
+</form><div id="messages"></div></section>
 <section class="panel"><div class="bar"><h2>待确认事务 · 全部主题</h2><span class="spacer"></span><button id="inspect">查询前 100 条</button></div><div id="transactions"></div></section>
 <section class="panel"><h2>活跃实例</h2><div id="clients"></div></section>
 </section>

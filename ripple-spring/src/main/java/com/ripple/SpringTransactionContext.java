@@ -9,6 +9,11 @@ import javax.sql.DataSource;
 
 public final class SpringTransactionContext implements JdbcTransactionContext {
     @Override
+    public boolean active(DataSource source) {
+        return TransactionSynchronizationManager.isActualTransactionActive();
+    }
+
+    @Override
     public boolean bound(DataSource source, Connection connection) {
         DataSource target = source instanceof TransactionAwareDataSourceProxy proxy
                 ? proxy.getTargetDataSource() : source;

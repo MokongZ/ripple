@@ -1,6 +1,93 @@
 {
   "properties": [
     {
+      "name": "ripple.flow.producer-qps",
+      "type": "java.lang.Integer",
+      "description": "每秒允许发送的消息条数。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.flow.consumer-qps",
+      "type": "java.lang.Integer",
+      "description": "每秒允许认领的消息条数。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.flow.topic-producer-qps",
+      "type": "java.util.Map<java.lang.String,java.lang.Integer>",
+      "description": "按主题设置每秒发送条数。"
+    },
+    {
+      "name": "ripple.flow.topic-consumer-qps",
+      "type": "java.util.Map<java.lang.String,java.lang.Integer>",
+      "description": "按主题设置每秒认领条数。"
+    },
+    {
+      "name": "ripple.flow.group-consumer-qps",
+      "type": "java.util.Map<java.lang.String,java.lang.Integer>",
+      "description": "按消费组设置每秒认领条数，跨主题共享。"
+    },
+    {
+      "name": "ripple.flow.max-async",
+      "type": "java.lang.Integer",
+      "description": "异步发送和请求最多同时排队或执行的消息条数。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.flow.max-storage-in-flight",
+      "type": "java.lang.Integer",
+      "description": "新写入与认领共享的并发存储操作上限。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.flow.reserve-connections",
+      "type": "java.lang.Integer",
+      "description": "为其他操作保留的 JDBC 连接数，需要 Spring Boot 可监测的连接池。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.flow.max-backlog",
+      "type": "java.lang.Long",
+      "description": "同一主题下任一消费组允许的最大积压条数。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.flow.failure-threshold",
+      "type": "java.lang.Integer",
+      "description": "触发读或写熔断的连续存储故障次数。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.flow.cooldown-millis",
+      "type": "java.lang.Long",
+      "description": "熔断后再次探测的等待毫秒数，零使用默认值。",
+      "defaultValue": 5000
+    },
+    {
+      "name": "ripple.producer.max-retries",
+      "type": "java.lang.Integer",
+      "description": "带业务键的非事务发送遇到瞬时存储异常时最多重试的次数。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.producer.retry-backoff-millis",
+      "type": "java.lang.Long",
+      "description": "两次发送尝试之间的等待时间（毫秒）。",
+      "defaultValue": 100
+    },
+    {
+      "name": "ripple.producer.send-timeout-millis",
+      "type": "java.lang.Long",
+      "description": "非事务发送等待上限（毫秒）。0 表示关闭，超时后提交结果未知。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.storage.compression-threshold-bytes",
+      "type": "java.lang.Integer",
+      "description": "内置存储尝试 GZIP 压缩的 UTF-8 正文字节阈值。0 表示关闭。",
+      "defaultValue": 0
+    },
+    {
       "name": "ripple.metrics.backlog-enabled",
       "type": "java.lang.Boolean",
       "description": "在有 MeterRegistry 时定时采集本机订阅主题下的各组积压与死信。",

@@ -9,9 +9,10 @@ import java.util.*;
 
 /** SQLite file. Each operation opens a short-lived connection. */
 public final class FileStorage implements StorageEngine {
+    private final int compressionThreshold;
     private final String url;
 
-    private static final int SCHEMA_VERSION = 7;
+    private static final int SCHEMA_VERSION = 8;
     private static final List<Migration> MIGRATIONS =
             List.of(
                     FileStorage::initialSchema,
@@ -26,6 +27,11 @@ public final class FileStorage implements StorageEngine {
                         update(c, "ALTER TABLE message_tx ADD COLUMN check_base INTEGER NOT NULL DEFAULT 0");
                         update(c, "UPDATE message_tx SET prepared_at=? WHERE tx_state='PREPARED'",
                                 System.currentTimeMillis());
+                    },
+                    c -> {
+                        update(c, "ALTER TABLE sub ADD COLUMN contract TEXT");
+                        update(c, "CREATE TABLE replies(id TEXT PRIMARY KEY,expires BIGINT NOT NULL,body TEXT)");
+                        update(c, "CREATE INDEX reply_expiry ON replies(expires)");
                     });
 
     private static void addTransactions(Connection c) throws SQLException {
@@ -44,15 +50,16 @@ public final class FileStorage implements StorageEngine {
     }
 
     public FileStorage(Path file) {
-        this(file, true);
+        this(file, true, 0);
     }
 
     /** Open an existing database without creating or migrating its schema. */
     public static FileStorage openExisting(Path file) {
-        return new FileStorage(file, false);
+        return new FileStorage(file, false, 0);
     }
 
-    private FileStorage(Path file, boolean migrateSchema) {
+    FileStorage(Path file, boolean migrateSchema, int compressionThreshold) {
+        this.compressionThreshold = compressionThreshold;
         url = migrateSchema ? "jdbc:sqlite:" + file.toAbsolutePath()
                 : "jdbc:sqlite:" + file.toAbsolutePath().toUri() + "?mode=rw";
         write(c -> {
@@ -172,15 +179,35 @@ public final class FileStorage implements StorageEngine {
     }
 
     public void subscribe(String topic, String group) {
+        subscribe(topic, group, "");
+    }
+
+    @Override
+    public void provision(String topic, String group) {
+        register(topic, group, null);
+    }
+
+    @Override
+    public void subscribe(String topic, String group, String contract) {
+        if (contract == null) {
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Missing contract");
+        }
+        register(topic, group, contract);
+    }
+
+    private void register(String topic, String group, String contract) {
         if (topic.isBlank() || group.isBlank()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
         admin().createTopic(topic);
-        write(c -> update(c, "INSERT OR IGNORE INTO sub VALUES (?,?)", topic, group));
+        write(c -> {
+            JdbcSubscription.FILE.register(c, topic, group, contract);
+            return null;
+        });
     }
 
     public MessageTransactions transactions() {
-        return new JdbcTransactions("message_tx", true) {
+        return new JdbcTransactions("message_tx", true, compressionThreshold) {
             <T> T transaction(Work<T> work) {
                 return write(work::run);
             }
@@ -232,17 +259,18 @@ public final class FileStorage implements StorageEngine {
             return existing;
         }
         UUID id = UUID.randomUUID();
+        JdbcPayload payload = JdbcPayload.encode(m, compressionThreshold);
         Long due = m.deliverAt() == null ? null : m.deliverAt().toEpochMilli();
         if (update(
                 c,
                 "INSERT INTO history(id,topic,body,ordering,due,sender,created,headers) SELECT ?,topic,?,?,?,?,?,? FROM catalog WHERE topic=? AND policy IN ('FULL','WRITE')",
                 id.toString(),
-                m.payload(),
+                payload.body(),
                 m.orderKey(),
                 due,
                 Thread.currentThread().getName(),
                 System.currentTimeMillis(),
-                m.encodedHeaders(),
+                payload.headers(),
                 m.topic())
             == 0) {
             throw new RippleException(RippleFailure.Code.ACCESS_DENIED, "Topic not writable");
@@ -255,7 +283,7 @@ public final class FileStorage implements StorageEngine {
                                 SELECT ?,topic,grp,?,?,?,? FROM sub WHERE topic=?
                                 """,
                         id.toString(),
-                        m.payload(),
+                        payload.body(),
                         m.orderKey(),
                         due,
                         due == null ? System.currentTimeMillis() : due,

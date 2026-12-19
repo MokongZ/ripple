@@ -262,3 +262,7 @@ ALTER TABLE ripple.message_tx ADD COLUMN IF NOT EXISTS prepared_at bigint;
 ALTER TABLE ripple.message_tx ADD COLUMN IF NOT EXISTS check_base integer NOT NULL DEFAULT 0;
 UPDATE ripple.message_tx SET prepared_at=(extract(epoch FROM clock_timestamp())*1000)::bigint
 WHERE prepared_at IS NULL AND tx_state='PREPARED';
+
+ALTER TABLE ripple.subscription ADD COLUMN IF NOT EXISTS contract text;
+CREATE TABLE IF NOT EXISTS ripple.replies(id varchar(36) PRIMARY KEY, expires bigint NOT NULL, body text);
+CREATE INDEX IF NOT EXISTS ripple_reply_expiry ON ripple.replies(expires);

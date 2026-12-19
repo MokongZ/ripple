@@ -10,8 +10,8 @@ public final class MysqlProvider implements StorageProvider {
 
     public StorageEngine open(StorageContext context) {
         DataSource source = context.require(DataSource.class);
-        return context.option("redis-url", "").isBlank()
-                ? new MysqlStorage(source)
-                : new MysqlStorage(source, context.require(MysqlCoordination.class));
+        MysqlCoordination coordination = context.option("redis-url", "").isBlank()
+                ? null : context.require(MysqlCoordination.class);
+        return new MysqlStorage(source, coordination, JdbcPayload.threshold(context));
     }
 }

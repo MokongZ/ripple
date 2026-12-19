@@ -9,6 +9,6 @@ public final class FileProvider implements StorageProvider {
     }
 
     public StorageEngine open(StorageContext context) {
-        return new FileStorage(Path.of(context.option("path", "ripple.db")));
+        return new FileStorage(Path.of(context.option("path", "ripple.db")), true, JdbcPayload.threshold(context));
     }
 }

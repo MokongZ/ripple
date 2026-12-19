@@ -63,7 +63,7 @@ record ListenerScanner(ApplicationContext context, DefaultBroker broker, RippleJ
     private void validate(RippleListener a, Method target, Object bean) {
         if (a.strictSequence()
             && (!a.transactional()
-                || !a.tag().isEmpty()
+                || !a.tag().isEmpty() || a.tags().length > 0 || !a.selector().isBlank()
                 || a.failurePolicy() != RippleListener.FailurePolicy.BLOCK)) {
             throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION,
                     "Strict sequence requires transactional BLOCK without tag filtering");

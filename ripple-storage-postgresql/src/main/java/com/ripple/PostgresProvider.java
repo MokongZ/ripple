@@ -9,6 +9,6 @@ public final class PostgresProvider implements StorageProvider {
     }
 
     public StorageEngine open(StorageContext context) {
-        return new PostgresStorage(context.require(DataSource.class));
+        return new PostgresStorage(context.require(DataSource.class), JdbcPayload.threshold(context));
     }
 }

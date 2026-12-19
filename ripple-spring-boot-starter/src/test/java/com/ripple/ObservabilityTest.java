@@ -58,6 +58,9 @@ class ObservabilityTest {
                 assertTrue(scrape.contains("ripple_transaction_exhausted"));
                 assertTrue(scrape.contains("ripple_backlog_last_success_seconds"));
                 assertTrue(scrape.contains("ripple_events_total"));
+                assertTrue(scrape.contains("ripple_flow_rejected_total"));
+                assertTrue(scrape.contains("ripple_flow_deferred_total"));
+                assertTrue(scrape.contains("ripple_flow_circuit"));
                 assertTrue(scrape.contains("ripple_delivery_seconds_count"));
                 assertFalse(scrape.contains(id.toString()));
                 assertFalse(scrape.contains("private-body"));

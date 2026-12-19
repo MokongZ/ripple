@@ -85,7 +85,12 @@ public record RippleWorker(
     }
 
     public boolean poll() {
-        Optional<StorageEngine.Delivery> next = storage.claim(topic, group, lease);
+        return poll(null);
+    }
+
+    private boolean poll(FlowControl flow) {
+        Optional<StorageEngine.Delivery> next = flow == null
+                ? storage.claim(topic, group, lease) : flow.claim(topic, group, lease);
         if (next.isEmpty()) {
             return false;
         }
@@ -230,6 +235,10 @@ public record RippleWorker(
     }
 
     void run(Semaphore wake, BooleanSupplier active, Duration idlePoll, Semaphore capacity) {
+        run(wake, active, idlePoll, capacity, null);
+    }
+
+    void run(Semaphore wake, BooleanSupplier active, Duration idlePoll, Semaphore capacity, FlowControl flow) {
         while (active.getAsBoolean() && !Thread.currentThread().isInterrupted()) {
             try {
                 // Reserve capacity before starting a lease. Never queue already claimed work.
@@ -240,7 +249,7 @@ public record RippleWorker(
                     if (!active.getAsBoolean()) {
                         return;
                     }
-                    if (poll()) {
+                    if (poll(flow)) {
                         continue;
                     }
                 } finally {

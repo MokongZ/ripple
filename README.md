@@ -59,7 +59,7 @@ template.sendAsync(message, producerExecutor);
 ```
 
 纯文本也可直接用 send(topic, body)、sendOrderly(topic, key, body)、sendDelayed(topic, body, duration)。纯生产应用必须先用
-storage.subscribe(topic, group) 注册所有目标组，或先启动消费者。无订阅会拒绝写入，新组不补历史消息。同一应用内每个主题和组只声明一个方法，用
+storage.provision(topic, group) 预建所有目标组，或先启动消费者。无订阅会拒绝写入，新组不补历史消息。同一应用内每个主题和组只声明一个方法，用
 concurrency 控制并行度。支持可识别的懒加载单例监听器。持久化监听器的方法或类带有 @Async 时启动失败，避免处理完成前就 ACK。
 
 ## MySQL 与可选 Redis
@@ -103,7 +103,7 @@ Redis Pub/Sub 在提交后唤醒消费者，丢失通知时由轮询补偿。消
 
 ## 发送去重与消费幂等
 
-两个选项独立生效，默认关闭。升级 PostgreSQL 或 MySQL 时先执行对应建表脚本中新增的 dedup 表及索引语句。SQLite 首次打开自动升级到版本 7。
+两个选项独立生效，默认关闭。升级 PostgreSQL 或 MySQL 时先执行对应建表脚本中新增的 dedup 表及索引语句。SQLite 首次打开自动升级到版本 8。
 
 ```java
 Message event = json.message("orders", order).businessKey("created:" + order.orderId());
@@ -130,7 +130,7 @@ public void consume(Order order) {
 
 业务表和消息表共用 Spring JDBC 事务时，优先在 `@Transactional` 方法里调用 `template.send` 或同步发布 `RippleEventBridge.Outbox`。当业务结果需从另一个系统确认时，可以先保存半事务消息，待结果明确后再提交或回滚。
 
-新库请使用完整的 [PostgreSQL 脚本](ripple-storage-postgresql/src/main/resources/ripple.sql) 或 [MySQL 脚本](ripple-storage-mysql/src/main/resources/ripple-mysql.sql)。升级已有事务表时，先暂停写入和回查。PostgreSQL 执行脚本末尾的 `prepared_at`、`check_base` 增列及回填语句。MySQL 仅对缺少这两列的旧表执行一次 [事务表升级脚本](ripple-storage-mysql/src/main/resources/upgrade-transaction-checks.sql)。SQLite 应用自动升级到版本 7。历史待确认事务从迁移时间开始计算等待时长。
+新库请使用完整的 [PostgreSQL 脚本](ripple-storage-postgresql/src/main/resources/ripple.sql) 或 [MySQL 脚本](ripple-storage-mysql/src/main/resources/ripple-mysql.sql)。升级已有事务表时，先暂停写入和回查。PostgreSQL 执行脚本末尾的 `prepared_at`、`check_base` 增列及回填语句。MySQL 仅对缺少这两列的旧表执行一次 [事务表升级脚本](ripple-storage-mysql/src/main/resources/upgrade-transaction-checks.sql)。SQLite 应用自动升级到版本 8。历史待确认事务从迁移时间开始计算等待时长。
 
 ```java
 Message event = json.message("orders", order).businessKey("created:" + order.orderId());
@@ -197,6 +197,41 @@ List<StorageEngine.Delivery> deliveries =
 - 每条消息有独立租约，认领时开始计时。调用方逐条处理并检查 `ack`、`retry` 或 `deadLetter` 返回值。长任务及时续租，批次大小应匹配可立即执行的任务数，避免在本地排队导致租约过期。
 - 自动监听器仍然逐条认领。设置 `ripple.max-in-flight=8` 可让同一 Broker 的所有自动订阅共用 8 个处理槽位，先获取槽位再认领，处理结束或异常时归还。默认值 0 仅按各自的 `concurrency` 限制。此项不限制手动认领或其他进程。
 - 全局上限较低时，避免在处理器内同步等待同一 Broker 上的另一个消费者，以免相互等待。
+
+## 流控与动态并发
+
+每个 `DefaultBroker` 独立计数。默认关闭所有限制，多实例部署要按实例分配额度。下面是 Spring Boot 配置示例，数值需按数据库容量和业务负载调整。
+
+```yaml
+ripple:
+  max-in-flight: 8
+  flow:
+    producer-qps: 1000
+    consumer-qps: 800
+    topic-producer-qps:
+      orders: 400
+    topic-consumer-qps:
+      orders: 300
+    group-consumer-qps:
+      billing: 100
+    max-async: 256
+    max-storage-in-flight: 6
+    reserve-connections: 2
+    max-backlog: 10000
+    failure-threshold: 5
+    cooldown-millis: 5000
+```
+
+- 全局、主题和消费组配额同时生效，按一秒固定窗口计数，窗口边界允许短时突发。组配额跨主题共享，广播组使用 `broker.groupKey(group, GroupType.BROADCASTING)` 返回的实际组名。映射项必须为正数。
+- 发送按尝试提交的消息条数计费，内部重试不重复计费。超额整批拒绝。自动消费和手动接收共享认领配额，批量接收可缩小批次，空轮询归还配额。限流、容量不足或认领熔断时，手动接收返回空列表，自动监听器稍后再试。
+- `max-async` 按条数限制排队和执行中的异步发送、批量发送和请求。容量耗尽返回异常完成的 Future。取消排队任务后，在执行器取出任务时释放额度。请使用能明确报告拒绝的执行器，避免静默丢弃任务。
+- `max-storage-in-flight` 限制新写入和认领的并发数。`reserve-connections` 仅用于 Spring 自动装配的 JDBC 存储，要求连接池提供最大连接数和活跃数，预留值须小于池容量。开启后，存储并发上限还受池容量减去预留值约束，复用已绑定事务连接时跳过活跃数检查。池指标是瞬时采样，其他业务仍可能同时借用连接。文件存储请移除预留配置。
+- `max-backlog` 按主题中积压最多的消费组判断，包括租约中、延时和死信消息。启用后每次写入前会查询各主题的组统计，并计入本实例尚未完成的写入。多实例、外层事务和半事务提交可能使实际积压超过阈值。半事务在 prepare 时检查，提交、回滚、续租与 ACK 仍可执行。
+- 写入和认领分别统计存储故障，达到阈值后熔断。冷却期默认 5 秒，到期后下一个请求执行单次探测，成功恢复，存储错误则重新冷却。业务处理失败走原有消费重试策略。直接调用存储 SPI 或独立创建的 `RippleWorker` 不经过 Broker 流控。
+
+运行中可按订阅句柄调用 `subscription.resize(4)`，也可用 `broker.resize("orders", "billing", 4)` 调整本实例所有匹配订阅，返回匹配数量。设为 0 暂停新认领，已开始的认领和处理自然完成。设为正数恢复。`subscription.concurrency()` 返回目标并发数。变更仅在本次运行有效。
+
+通过 `broker.flow()` 或 Micrometer 查看拒绝次数 `ripple.flow.rejected`、暂缓认领次数 `ripple.flow.deferred`、已占用的限额 `ripple.flow.async` 和 `ripple.flow.storage` 以及熔断状态 `ripple.flow.circuit`。熔断指标按 `operation=write|claim` 区分，值 1 表示熔断或探测中。
 
 ## 可观测性与告警
 
@@ -279,12 +314,15 @@ Spring 在打开内置存储前读取并验证公共配置。消息大小、采�
 | `BROKER_CLOSED`、`ACCESS_DENIED` | Broker 已关闭或读写策略禁止操作 |
 | `DELIVERY`、`SEQUENCE_GAP` | 投递失败或顺序游标不连续 |
 | `TRANSACTION_REQUIRED`、`TRANSACTION_CONFLICT` | 缺少匹配的事务或终态决议冲突 |
+| `SUBSCRIPTION_CONFLICT`、`TIMEOUT` | 消费组配置冲突或等待发送、回复超时 |
+| `RATE_LIMITED`、`BACKPRESSURE` | 超出发送速率或异步、存储、连接池容量不足 |
+| `BACKLOG_FULL`、`CIRCUIT_OPEN` | 预计积压超过上限或写入熔断 |
 
 已有 PostgreSQL 库需更新 [ripple.publish 函数](ripple-storage-postgresql/src/main/resources/ripple.sql)，才能区分主题不可写（SQLSTATE `RP001`）与缺少订阅（`RP002`）。旧函数返回的通用 SQL 异常仍归为 `STORAGE`。错误码不代表可以直接重试，提交结果未知时请先核对业务键或事务状态。
 
 ## 验证范围
 
-[计划与验收](PLAN.md) 列出实际测试。当前支持集群、广播、历史回放和可选自动清理。请求响应尚未实现。生产前请按真实数据规模验证
+[计划与验收](PLAN.md) 列出实际测试。当前支持集群、广播、历史回放、请求响应和可选自动清理。生产前请按真实数据规模验证
 SQL 执行计划、积压恢复和连接池容量。
 
 ## 广播与标签
@@ -301,7 +339,70 @@ public void onPrice(String payload) { /* 刷新本机缓存 */ }
 发送示例为 `template.send(new Message("prices","42").header("tag","update").header("traceId","abc"))`
 。标签为精确匹配，不匹配时跳过业务方法并确认投递。同组应配置一致。消息头随重试、重放保留。
 
+### 多标签与属性过滤
+
+```java
+@RippleListener(topic = "orders", group = "billing", tags = {"created", "paid"},
+        selector = "amount >= 100 AND (region = 'CN' OR region = 'EU')")
+public void bill(String payload) {
+    // 处理订单
+}
+```
+
+`tag` 与 `tags` 取并集，再与 `selector` 取交集。表达式只读取消息头，字段名区分大小写。支持十进制数、单引号字符串、比较符 `= != <> > >= < <=`、括号、AND 和 OR。AND 优先于 OR，缺失属性或数字转换失败时该比较不匹配。最多 2048 字符、128 个词元。过滤发生在认领后、反序列化之前，不会减少存储投递行数。
+
+同一主题和实际消费组的首次注册会固定标签、表达式、严格顺序、幂等及跳过死信策略。不同实例配置冲突时拒绝启动。预建组使用 `provision`，两参数 `subscribe` 和手动消费会注册无过滤配置。更改过滤规则时应停用旧消费者并使用新组，或排空后删除旧组再注册。直接调用底层 claim 不执行监听器过滤。
+
+### 第十三阶段升级
+
+先停止旧版本消费者。PostgreSQL 已有库执行 [ripple.sql](ripple-storage-postgresql/src/main/resources/ripple.sql) 末尾的订阅表增列、回复表及索引语句。MySQL 已有库执行一次 [upgrade-phase13.sql](ripple-storage-mysql/src/main/resources/upgrade-phase13.sql)。新库直接执行完整建表脚本。SQLite 由应用迁移到版本 8，控制台只打开已升级的文件。旧订阅首次注册时绑定配置，全部读端升级后再开启压缩。
+
+### 发送策略与压缩
+
+```properties
+ripple.producer.max-retries=2
+ripple.producer.retry-backoff-millis=100
+ripple.producer.send-timeout-millis=3000
+ripple.storage.compression-threshold-bytes=4096
+```
+
+默认重试次数、发送超时和压缩阈值均为 0，即关闭。重试间隔默认 100 毫秒。发送和批量发送仅在每条消息都带业务键且遇到可识别的瞬时数据库故障时重试。外层 Spring JDBC 事务中的同步发送保持原线程，不使用额外超时线程和自动重试。异步发送不继承调用方事务。
+
+启用发送超时后每个 Broker 最多并行 16 个有时限的发送任务，满载时立即拒绝。超时覆盖存储操作和退避等待，不含调用方异步执行器排队。超时只表示调用方停止等待，数据库可能已经提交，请用同一业务键核对或重试。
+
+内置存储在 UTF-8 正文达到阈值且不超过 64 MiB 时尝试 GZIP，仅在 Base64 编码及标记后仍有收益时压缩。读取、回放与事务回查自动解压。消息大小限制仍按原文计算。
+
+### 手动消费与请求响应
+
+```java
+RippleConsumer consumer = template.consumer("orders", "manual");
+for (StorageEngine.Delivery delivery : consumer.receive(32, Duration.ofSeconds(30))) {
+    if (!consumer.ack(delivery)) {
+        // 租约失效，业务处理应支持幂等
+    }
+}
+```
+
+receive 非阻塞，第二个参数是租约时长。每次认领 1～256 条，逐条调用 ack、renew、retry 或 deadLetter。手动消费需主动续租和决定重试次数。旧租约不能更新已重新认领的投递。
+
+```java
+// 先在服务端注册监听器
+@RippleListener(topic = "quote", group = "pricing")
+public void quote(StorageEngine.Delivery request) {
+    template.reply(request, "42");
+}
+
+// 在客户端方法中调用
+String price = template.request(new Message("quote", "product-1"), Duration.ofSeconds(3));
+```
+
+客户端与服务端共享同一存储。请求使用独立 UUID，不能带业务键，也不能在外层 JDBC 事务内同步等待。可调用 `requestAsync(message, timeout, executor)`。首个未超时的回复生效，重复或迟到回复返回 false。请求端每 25 毫秒轮询一次，退出时释放记录，崩溃遗留的过期记录在下一次请求时清理。回复时限不会取消已发出的请求，也不能打断阻塞中的数据库调用。
+
 ## 管理、查询和回放
+
+使用 `admin.byBusinessKey(topic, key, from, limit)` 或 `admin.byTraceId(topic, traceId, from, limit)` 精确查找历史元数据，控制台消息历史也支持这两种查询。没有显式 Trace ID 时使用消息 UUID。查询从指定序号开始，最多返回 1000 条。当前实现扫描主题内编码后的消息头，大主题应控制查询频率。
+
+`admin.resetAt(topic, group, instant)` 在管理锁内定位首条创建时间不早于指定毫秒的保留消息，从该序号重建投递。没有匹配记录时会清空该组待投递记录。存在有效租约时拒绝重置。请先暂停消费并核实时间，回放不会清除幂等键。
 
 ```java
 RippleAdmin admin = template.storage().admin();
@@ -318,7 +419,7 @@ if (!page.isEmpty()) {
 
 - topics 按留存消息量降序排列，包含最小和最大序号。groups 返回每组未完成数（含死信）、最早未完成位点（无积压为
   0）、死信数。位点为全库递增序号，允许空洞。分页下一次从末条 offset + 1 开始。
-- 用 createTopic 创建主题，storage.subscribe 创建组与订阅。rule 设置 FULL、READ、WRITE、DENY，限制发送与新认领，已有租约仍可确认。deleteGroup
+- 用 createTopic 创建主题，storage.provision 预建组与订阅。rule 设置 FULL、READ、WRITE、DENY，限制发送与新认领，已有租约仍可确认。deleteGroup
   拒绝删除积压组，deleteTopic 要求已无订阅和历史。
 - **重置会替换目标内的待处理和死信状态**。先停消费者，核对留存范围并确保下游幂等。admin.reset(topic, group, from) 按组重建从
   from 开始（含）的全部留存消息，admin.resetTopic(topic, from) 在一个事务内重置该主题全部组。0 表示全部留存历史，超过最大位点会跳过全部历史。保留原消息

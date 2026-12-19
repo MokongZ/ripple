@@ -22,6 +22,10 @@ public @interface RippleListener {
 
     String tag() default "";
 
+    String[] tags() default {};
+
+    String selector() default "";
+
     String topic();
 
     String group();

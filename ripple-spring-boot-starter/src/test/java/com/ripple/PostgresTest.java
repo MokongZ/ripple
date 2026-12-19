@@ -20,6 +20,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.Connection;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -41,6 +42,53 @@ class PostgresTest {
                             "spring.datasource.username=ripple",
                             "spring.datasource.password=" + System.getenv("RIPPLE_TEST_PASS"));
     final Duration lease = Duration.ofSeconds(10);
+
+    @Test
+    void poolReserveProtectsSettlement() {
+        runner.withPropertyValues("spring.datasource.hikari.maximum-pool-size=2",
+                "ripple.flow.reserve-connections=1").run(ctx -> {
+            RippleTemplate template = ctx.getBean(RippleTemplate.class);
+            RippleConsumer consumer = template.consumer("pool-guard", "g");
+            template.send("pool-guard", "first");
+            StorageEngine.Delivery delivery = consumer.receive(1, lease).get(0);
+            try (Connection held = ctx.getBean(DataSource.class).getConnection()) {
+                assertFalse(held.isClosed());
+                assertEquals(RippleFailure.Code.BACKPRESSURE,
+                        assertThrows(RippleException.class, () -> template.send("pool-guard", "second")).code());
+                assertTrue(consumer.receive(1, lease).isEmpty());
+                assertEquals(1, template.broker().flow().deferredClaims());
+                assertTrue(consumer.ack(delivery));
+            }
+            TransactionTemplate tx = new TransactionTemplate(ctx.getBean(PlatformTransactionManager.class));
+            tx.executeWithoutResult(status -> {
+                template.send("pool-guard", "rolled back");
+                status.setRollbackOnly();
+            });
+            assertTrue(consumer.receive(1, lease).isEmpty());
+            template.send("pool-guard", "third");
+            assertTrue(consumer.ack(consumer.receive(1, lease).get(0)));
+        });
+    }
+
+    @Test
+    void producerPolicyKeepsExternalTransaction() {
+        runner.withPropertyValues("ripple.producer.send-timeout-millis=1000",
+                "ripple.producer.max-retries=2", "ripple.storage.compression-threshold-bytes=128")
+                .run(ctx -> {
+                    RippleTemplate template = ctx.getBean(RippleTemplate.class);
+                    StorageEngine store = template.storage();
+                    store.subscribe("producer-tx", "g");
+                    TransactionTemplate tx = new TransactionTemplate(ctx.getBean(PlatformTransactionManager.class));
+                    Message message = new Message("producer-tx", "payload".repeat(500)).businessKey("order");
+                    tx.executeWithoutResult(status -> {
+                        template.send(message);
+                        status.setRollbackOnly();
+                    });
+                    assertEquals(0, store.pending("producer-tx", "g", false));
+                    UUID id = template.send(message);
+                    assertEquals(message, store.admin().find(id).orElseThrow().message());
+                });
+    }
 
     @Test
     void redriveDoesNotBlockOtherSubscriptions() {

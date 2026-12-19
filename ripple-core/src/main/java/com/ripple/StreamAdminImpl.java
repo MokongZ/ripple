@@ -116,7 +116,7 @@ public final class StreamAdminImpl implements StreamAdmin {
         if (admin.groups(topic).stream().anyMatch(g -> g.name().equals(key))) {
             return false;
         }
-        broker.storage().subscribe(topic, key);
+        broker.storage().provision(topic, key);
         return true;
     }
 

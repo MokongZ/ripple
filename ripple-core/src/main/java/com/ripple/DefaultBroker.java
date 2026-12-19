@@ -14,7 +14,9 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     private final int maxBytes;
     private final RippleAdmin.Rule rule;
     private final BrokerObservers events = new BrokerObservers();
+    private final FlowControl flow;
     private final BrokerRuntime runtime;
+    private final ProducerDispatch producer;
     private volatile boolean closed;
     public DefaultBroker(StorageEngine storage) {
         this(storage, "", 4 * 1024 * 1024, false, 0);
@@ -66,6 +68,21 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
             RippleAdmin.Rule rule,
             BrokerTiming timing,
             int maxInFlight) {
+        this(storage, instance, maxBytes, notifications, retention, rule, timing, maxInFlight, SendPolicy.DEFAULT);
+    }
+
+    public DefaultBroker(StorageEngine storage, String instance, int maxBytes, boolean notifications,
+                         long retention, RippleAdmin.Rule rule, BrokerTiming timing, int maxInFlight,
+                         SendPolicy policy) {
+        this(storage, instance, maxBytes, notifications, retention, rule, timing, maxInFlight,
+                policy, FlowPolicy.UNLIMITED);
+    }
+
+    public DefaultBroker(StorageEngine storage, String instance, int maxBytes, boolean notifications,
+                         long retention, RippleAdmin.Rule rule, BrokerTiming timing, int maxInFlight,
+                         SendPolicy policy, FlowPolicy limits) {
+        flow = new FlowControl(Objects.requireNonNull(limits), storage);
+        producer = new ProducerDispatch(Objects.requireNonNull(policy));
         if (maxInFlight < 0) {
             throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Negative maxInFlight");
         }
@@ -77,7 +94,15 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         }
         this.maxBytes = maxBytes;
         runtime = new BrokerRuntime(storage, instance, notifications, retention,
-                Objects.requireNonNull(timing), maxInFlight);
+                Objects.requireNonNull(timing), maxInFlight, flow);
+    }
+
+    public FlowControl flow() {
+        return flow;
+    }
+
+    public int resize(String topic, String group, int threads) {
+        return runtime.resize(topic, group, threads);
     }
 
     public AutoCloseable observe(RippleObserver observer) {
@@ -97,7 +122,10 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         try {
             message = RippleTrace.inherit(message);
             validateWrite(message);
-            UUID id = storage.append(message);
+            Message snapshot = message;
+            Map<String, Integer> counts = flow.admit(List.of(snapshot));
+            UUID id = producer.send(storage, snapshot.businessKey() != null,
+                    () -> flow.write(counts, () -> storage.append(snapshot)));
             events.emit("APPEND", message, "", id, 0, start, null);
             return id;
         } catch (RuntimeException failure) {
@@ -116,7 +144,9 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         long start = System.nanoTime();
         try {
             batch.forEach(this::validateWrite);
-            List<UUID> ids = storage.appendBatch(batch);
+            Map<String, Integer> counts = flow.admit(batch);
+            List<UUID> ids = producer.send(storage, batch.stream().allMatch(m -> m.businessKey() != null),
+                    () -> flow.write(counts, () -> storage.appendBatch(batch)));
             for (int i = 0; i < batch.size(); i++) {
                 events.emit("APPEND", batch.get(i), "", ids.get(i), 0, start, null);
             }
@@ -133,6 +163,15 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         checkWrite();
         if (message.payload().getBytes(StandardCharsets.UTF_8).length > maxBytes) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Payload exceeds " + maxBytes + " bytes");
+        }
+    }
+
+    void checkRead() {
+        if (closed) {
+            throw new RippleException(RippleFailure.Code.BROKER_CLOSED, "Broker closed");
+        }
+        if (rule == RippleAdmin.Rule.WRITE || rule == RippleAdmin.Rule.DENY) {
+            throw new RippleException(RippleFailure.Code.ACCESS_DENIED, "Broker read disabled");
         }
     }
 
@@ -216,6 +255,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     @Override
     public synchronized void close() {
         closed = true;
+        producer.close();
         stop();
     }
 
@@ -224,6 +264,16 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
 
         private Subscription(BrokerRuntime.Subscription delegate) {
             this.delegate = delegate;
+        }
+
+        public int concurrency() {
+            return delegate.pool.concurrency();
+        }
+
+        public void resize(int threads) {
+            if (!delegate.pool.resize(threads)) {
+                throw new IllegalStateException("Subscription closed");
+            }
         }
 
         public boolean isRunning() {

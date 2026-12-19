@@ -77,7 +77,7 @@ class FileContractTest {
              Statement s = c.createStatement();
              ResultSet r = s.executeQuery("PRAGMA user_version")) {
             assertTrue(r.next());
-            assertEquals(7, r.getInt(1));
+            assertEquals(8, r.getInt(1));
         }
     }
 

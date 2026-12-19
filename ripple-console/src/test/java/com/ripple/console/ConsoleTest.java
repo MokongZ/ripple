@@ -66,7 +66,7 @@ class ConsoleTest {
         FileStorage writer = new FileStorage(file);
         writer.subscribe("orders", "billing");
         UUID id = writer.append(new Message("orders", "private-content").header("key", "private-header")
-                .header("traceId", "trace-orders"));
+                .header("traceId", "trace-orders").businessKey("private-key"));
         StorageEngine.Delivery delivery = writer.claim("orders", "billing", Duration.ofSeconds(10)).orElseThrow();
         writer.admin().record(delivery, "DEAD");
         assertTrue(writer.deadLetter(delivery));
@@ -82,6 +82,10 @@ class ConsoleTest {
             assertTrue(history.contains(id.toString()));
             assertTrue(history.contains("trace-orders"));
             assertFalse(history.contains("private-"));
+            String query = "/api/messages?topic=orders&field=";
+            assertEquals(history, request(console, query + "businessKey&value=private-key", true, null).body());
+            assertEquals(history, request(console, query + "traceId&value=trace-orders", true, null).body());
+            assertEquals("[]", request(console, query + "traceId&value=trace", true, null).body());
             String detail = request(console, "/api/message?id=" + id, true, null).body();
             assertTrue(detail.contains("DEAD"));
             assertTrue(detail.contains("trace-orders"));

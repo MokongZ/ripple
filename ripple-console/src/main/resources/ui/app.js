@@ -1,5 +1,6 @@
 "use strict";
 const el = id => document.getElementById(id);
+let search = {};
 let token = "", writable = false, topics = [], pages = ["0"], nextOffset, revision = 0;
 const date = value => new Date(value).toLocaleString("zh-CN", {hour12:false});
 function logout() {
@@ -8,6 +9,8 @@ function logout() {
     token = "";
     writable = false;
     topics = [];
+    search = {};
+    el("filter").reset();
     pages = ["0"];
     el("detail").close();
     for (const id of ["groups","messages","clients","trace","identity","dead","topic","uuid"]) {
@@ -103,7 +106,7 @@ async function loadTopic() {
     el("groups").replaceChildren();
     el("messages").replaceChildren();
     const [groups, messages] = topic ? await Promise.all([
-        api("groups",{topic}), api("messages",{topic,from:pages.at(-1)})
+        api("groups",{topic}), api("messages",{topic,from:pages.at(-1),...search})
     ]) : [[],[]];
     if (current !== revision) return;
     table("groups", ["消费组","未确认","死信","下一位点"], groups.map(g =>
@@ -169,3 +172,16 @@ el("close").onclick = () => el("detail").close();
 el("hideDead").onclick = () => el("deadPanel").hidden = true;
 el("next").onclick = run(() => {pages.push(nextOffset); return loadTopic();});
 el("prev").onclick = run(() => {pages.pop(); return loadTopic();});
+
+el("filter").onsubmit = run(() => {
+    const value = el("value").value;
+    search = value ? {field:el("field").value,value} : {};
+    pages = ["0"];
+    return loadTopic();
+});
+el("clear").onclick = run(() => {
+    el("filter").reset();
+    search = {};
+    pages = ["0"];
+    return loadTopic();
+});

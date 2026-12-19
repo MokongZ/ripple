@@ -22,6 +22,10 @@ final class JdbcScope {
         }
     }
 
+    boolean active(DataSource source) {
+        return contexts.stream().anyMatch(context -> context.active(source));
+    }
+
     boolean managed(DataSource source, Connection connection) throws SQLException {
         if (!connection.getAutoCommit()) {
             for (JdbcTransactionContext context : contexts) {

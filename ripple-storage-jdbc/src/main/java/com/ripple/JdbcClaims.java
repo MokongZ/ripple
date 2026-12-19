@@ -28,9 +28,9 @@ enum JdbcClaims {
         List<Delivery> deliveries = new ArrayList<>();
         List<Long> sequences = new ArrayList<>();
         while (rows.next()) {
-            Message message = new Message(topic, rows.getString("body"), rows.getString("ordering"),
+            Message message = JdbcPayload.decode(topic, rows.getString("body"), rows.getString("ordering"),
                     rows.getObject("due") == null ? null : Instant.ofEpochMilli(rows.getLong("due")),
-                    Message.decode(rows.getString("headers")));
+                    rows.getString("headers"));
             deliveries.add(new Delivery(UUID.fromString(rows.getString("id")), group,
                     UUID.randomUUID(), message, rows.getInt("attempts") + 1, rows.getLong("original_seq")));
             sequences.add(rows.getLong("seq"));

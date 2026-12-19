@@ -13,6 +13,7 @@ import java.util.UUID;
 import javax.sql.DataSource;
 
 public final class PostgresStorage implements StorageEngine {
+    private final int compressionThreshold;
     private static final String PUBLISH =
             "WITH config AS MATERIALIZED (SELECT set_config('ripple.sender',?,true),set_config('ripple.headers',?,true)) SELECT ripple.publish(?,?,?,?,?::timestamptz) FROM config";
     // An outstanding earlier delivery blocks its key even when leased or delayed.
@@ -39,11 +40,21 @@ public final class PostgresStorage implements StorageEngine {
     private final JdbcScope scope = new JdbcScope();
 
     public PostgresStorage(DataSource source) {
+        this(source, 0);
+    }
+
+    PostgresStorage(DataSource source, int compressionThreshold) {
+        this.compressionThreshold = compressionThreshold;
         this.source = source;
     }
 
     public boolean advanceSequence(Delivery d, String stream, long sequence) {
         return JdbcSequence.POSTGRES.advance(scope, source, d, stream, sequence);
+    }
+
+    @Override
+    public boolean inTransaction() {
+        return scope.active(source);
     }
 
     public boolean usesResource(Object resource) {
@@ -65,15 +76,31 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     public void subscribe(String topic, String group) {
+        subscribe(topic, group, "");
+    }
+
+    @Override
+    public void provision(String topic, String group) {
+        register(topic, group, null);
+    }
+
+    @Override
+    public void subscribe(String topic, String group, String contract) {
+        if (contract == null) {
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Missing contract");
+        }
+        register(topic, group, contract);
+    }
+
+    private void register(String topic, String group, String contract) {
         if (topic.isBlank() || group.isBlank()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
-        execute(
-                "WITH topic AS (INSERT INTO ripple.catalog VALUES (?) ON CONFLICT DO NOTHING) INSERT INTO ripple.subscription VALUES (?,?) ON CONFLICT DO NOTHING",
-                PreparedStatement::executeUpdate,
-                topic,
-                topic,
-                group);
+        admin().createTopic(topic);
+        transaction(c -> {
+            JdbcSubscription.POSTGRES.register(c, topic, group, contract);
+            return null;
+        });
     }
 
     @Override
@@ -82,7 +109,7 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     public MessageTransactions transactions() {
-        return new JdbcTransactions("ripple.message_tx", false) {
+        return new JdbcTransactions("ripple.message_tx", false, compressionThreshold) {
             <T> T transaction(Work<T> work) {
                 return PostgresStorage.this.transaction(work::run);
             }
@@ -103,12 +130,13 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     private Object[] values(UUID id, Message m) {
+        JdbcPayload payload = JdbcPayload.encode(m, compressionThreshold);
         return new Object[]{
                 Thread.currentThread().getName(),
-                m.encodedHeaders(),
+                payload.headers(),
                 id,
                 m.topic(),
-                m.payload(),
+                payload.body(),
                 m.orderKey(),
                 m.deliverAt() == null ? null : Timestamp.from(m.deliverAt())
         };
@@ -200,8 +228,8 @@ public final class PostgresStorage implements StorageEngine {
                         try (ResultSet rows = s.executeQuery()) {
                             while (rows.next()) {
                                 Timestamp due = rows.getTimestamp(4);
-                                Message message = new Message(topic, rows.getString(2), rows.getString(3),
-                                        due == null ? null : due.toInstant(), Message.decode(rows.getString(6)));
+                                Message message = JdbcPayload.decode(topic, rows.getString(2), rows.getString(3),
+                                        due == null ? null : due.toInstant(), rows.getString(6));
                                 result.add(new Delivery(rows.getObject(1, UUID.class), group,
                                         rows.getObject(8, UUID.class), message, rows.getInt(5), rows.getLong(7)));
                             }
