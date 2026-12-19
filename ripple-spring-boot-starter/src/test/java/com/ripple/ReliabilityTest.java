@@ -44,6 +44,38 @@ class ReliabilityTest {
         }
     }
 
+    record OrderItem(int quantity) {
+    }
+
+    static class BatchConsumer {
+        final CompletableFuture<List<OrderItem>> received = new CompletableFuture<>();
+
+        @RippleListener(topic = "batch-json", group = "g", tag = "accepted")
+        public void receive(List<OrderItem> items) {
+            received.complete(items);
+        }
+    }
+
+    @Test
+    void listenerFiltersBeforeGenericConversion(@TempDir Path dir) {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(RippleAutoConfiguration.class))
+                .withPropertyValues("ripple.storage.type=file",
+                        "ripple.storage.path=" + dir.resolve("generic.db"))
+                .withBean(BatchConsumer.class)
+                .run(ctx -> {
+                    RippleTemplate template = ctx.getBean(RippleTemplate.class);
+                    template.send(new Message("batch-json", "invalid").ordered("k"));
+                    template.send(new Message("batch-json", "[{\"quantity\":3}]")
+                            .ordered("k").header("tag", "accepted"));
+                    assertEquals(List.of(new OrderItem(3)),
+                            ctx.getBean(BatchConsumer.class).received.get(5, TimeUnit.SECONDS));
+                    StorageEngine store = ctx.getBean(StorageEngine.class);
+                    Awaitility.await().until(() -> store.pending("batch-json", "g", false) == 0);
+                    assertEquals(0, store.pending("batch-json", "g", true));
+                });
+    }
+
     static class AsyncConsumer {
         @Async
         @RippleListener(topic = "async", group = "g")
@@ -182,6 +214,32 @@ class ReliabilityTest {
         assertEquals(id, received.get(0).id());
         assertEquals(1, received.get(0).attempt());
         assertEquals(0, store.pending("recover", "g", false));
+    }
+
+    @Test
+    void restartIsolatesSubscriptionHandles(@TempDir Path dir) throws Exception {
+        FileStorage store = new FileStorage(dir.resolve("restart.db"));
+        DefaultBroker broker = new DefaultBroker(store);
+        try (broker) {
+            DefaultBroker.Subscription old = broker.subscribe("restart", "g", GroupType.CLUSTER,
+                    1, Duration.ofSeconds(5), Duration.ZERO, 0, delivery -> fail("Old worker"));
+            broker.stop();
+            broker.stop();
+            assertFalse(old.isRunning());
+            assertTrue(broker.subscribedTopics().isEmpty());
+            assertTrue(broker.getSubGroups().isEmpty());
+            CountDownLatch received = new CountDownLatch(1);
+            DefaultBroker.Subscription current = broker.subscribe("restart", "g", GroupType.CLUSTER,
+                    1, Duration.ofSeconds(5), Duration.ZERO, 0, delivery -> received.countDown());
+            old.close();
+            assertTrue(current.isRunning());
+            assertEquals(Set.of("g"), broker.getSubGroups());
+            broker.send(new Message("restart", "after restart"));
+            assertTrue(received.await(5, TimeUnit.SECONDS));
+            current.close();
+            assertTrue(broker.subscribedTopics().isEmpty());
+        }
+        assertThrows(IllegalStateException.class, broker::start);
     }
 
     @Test

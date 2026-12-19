@@ -14,7 +14,6 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 
-import java.time.Duration;
 import javax.sql.DataSource;
 
 @AutoConfiguration(
@@ -31,10 +30,14 @@ public class RippleAutoConfiguration {
     }
 
     @Bean
+    RippleSettings rippleSettings(Environment env) {
+        return RippleSettings.read(env);
+    }
+
+    @Bean
     @ConditionalOnMissingBean
-    StorageEngine rippleStorage(ApplicationContext application, Environment env) {
-        StorageProvider provider =
-                StorageProvider.select(env.getProperty("ripple.storage.type", ""));
+    StorageEngine rippleStorage(ApplicationContext application, Environment env, RippleSettings settings) {
+        StorageProvider provider = StorageProvider.select(settings.storageType(), application.getClassLoader());
         return provider.open(
                 new StorageContext(
                         key ->
@@ -51,38 +54,17 @@ public class RippleAutoConfiguration {
 
     @Bean
     DefaultBroker rippleBroker(
-            StorageEngine storage, Environment env, ObjectProvider<RippleObserver> observers) {
-        DefaultBroker broker =
-                new DefaultBroker(
-                        storage,
-                        env.getProperty("ripple.instance-id", ""),
-                        env.getProperty("ripple.max-message-bytes", Integer.class, 4194304),
-                        env.getProperty("ripple.notifications", Boolean.class, false),
-                        env.getProperty("ripple.retention-seconds", Long.class, 0L),
-                        env.getProperty(
-                                "ripple.rule", RippleAdmin.Rule.class, RippleAdmin.Rule.FULL),
-                        timing(env),
-                        env.getProperty("ripple.max-in-flight", Integer.class, 0));
+            StorageEngine storage, RippleSettings settings, ObjectProvider<RippleObserver> observers) {
+        DefaultBroker broker = new DefaultBroker(storage, settings.instance(), settings.maxBytes(),
+                settings.notifications(), settings.retention(), settings.rule(), settings.timing(),
+                settings.maxInFlight());
         observers.orderedStream().forEach(broker::observe);
         return broker;
     }
 
-    private static BrokerTiming timing(Environment env) {
-        return new BrokerTiming(
-                Duration.ofMillis(env.getProperty("ripple.idle-poll-millis", Long.class, 200L)),
-                Duration.ofSeconds(env.getProperty("ripple.heartbeat-seconds", Long.class, 10L)),
-                Duration.ofSeconds(
-                        env.getProperty("ripple.purge-interval-seconds", Long.class, 60L)),
-                Duration.ofSeconds(
-                        env.getProperty("ripple.shutdown-timeout-seconds", Long.class, 5L)));
-    }
-
     @Bean
-    RippleClient rippleClient(DefaultBroker broker, Environment env) {
-        return new RippleClient(
-                broker,
-                env.getProperty("ripple.client.auto-create", Boolean.class, true),
-                env.getProperty("ripple.client.max-retries", Integer.class, 3));
+    RippleClient rippleClient(DefaultBroker broker, RippleSettings settings) {
+        return new RippleClient(broker, settings.autoCreate(), settings.retries());
     }
 
     @Bean
@@ -98,11 +80,9 @@ public class RippleAutoConfiguration {
 
     @Bean
     TransactionRecovery rippleTransactionRecovery(RippleTemplate template,
-            ObjectProvider<TransactionChecker> checkers, Environment env) {
+            ObjectProvider<TransactionChecker> checkers, RippleSettings settings) {
         return new TransactionRecovery(template, checkers.orderedStream().toList(),
-                env.getProperty("ripple.transaction.poll-millis", Long.class, 1000L),
-                env.getProperty("ripple.transaction.retry-millis", Long.class, 30000L),
-                env.getProperty("ripple.transaction.max-checks", Integer.class, 0));
+                settings.pollMillis(), settings.retryMillis(), settings.maxChecks());
     }
 
     @Bean

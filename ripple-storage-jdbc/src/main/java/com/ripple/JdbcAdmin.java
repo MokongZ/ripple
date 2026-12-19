@@ -64,7 +64,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     public void createTopic(String topic) {
         if (topic.isBlank()) {
-            throw new IllegalArgumentException();
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");
         }
         transaction(c -> update(c, createTopicSql(), topic));
     }
@@ -78,7 +78,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
                                 rule.name(),
                                 topic))
             == 0) {
-            throw new IllegalArgumentException("Unknown topic");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Unknown topic");
         }
     }
 
@@ -197,7 +197,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     private static void validateLimit(int limit) {
         if (limit < 1 || limit > 1000) {
-            throw new IllegalArgumentException("Limit 1..1000");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Limit 1..1000");
         }
     }
 
@@ -218,7 +218,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     public int resetTopic(String topic, long from) {
         if (from < 0) {
-            throw new IllegalArgumentException("Negative offset");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative offset");
         }
         return transaction(c -> {
             lock(c);
@@ -242,7 +242,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     public int reset(String topic, String group, long from) {
         if (from < 0) {
-            throw new IllegalArgumentException("Negative offset");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative offset");
         }
         return transaction(c -> {
             lock(c);
@@ -251,7 +251,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
                 bind(s, topic, group);
                 try (ResultSet r = s.executeQuery()) {
                     if (!r.next()) {
-                        throw new IllegalArgumentException("Unknown group");
+                        throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Unknown group");
                     }
                 }
             }

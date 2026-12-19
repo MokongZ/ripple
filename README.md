@@ -264,6 +264,24 @@ ripple.db。使用本机可写路径，SQLite 适合单机低并发。仅一个�
 postgresql、mysql 或 file。可提供自定义 StorageEngine Bean，或实现 StorageProvider 并通过
 META-INF/services/com.ripple.StorageProvider 注册。脱离 Spring 可直接构造 RippleTemplate 和 RippleWorker。
 
+插件类可以标注 `@StorageName("file")`，名称需与 `name()` 一致。发现阶段读取注解，只构造被选中的带注解插件。旧插件仍会实例化以取得名称。重复、空白、未知名称和服务加载错误会中止选择。显式指定 `StorageProvider.select(type, loader)` 可限定发现范围，Spring 使用应用上下文的类加载器。JDBC 事务适配器随存储实例加载，不在进程中共享静态实例。类加载器隔离不提供不可信代码的安全沙箱。
+
+## 配置与错误处理
+
+Spring 在打开内置存储前读取并验证公共配置。消息大小、采样及轮询间隔必须为正数，保留时间、重试次数、并发上限与回查上限不可为负数。即使积压采集关闭，显式设置的采样间隔也需要有效。插件专属参数按需读取，优先使用 `ripple.storage.<插件名>.<选项>`，再读取 `ripple.storage.<选项>`。
+
+参数错误 `RippleArgumentException` 继承 `IllegalArgumentException`，运行状态错误 `RippleException` 继承 `IllegalStateException`。两者都实现 `RippleFailure`。捕获异常后可用 `failure instanceof RippleFailure classified` 判断，再读取 `classified.code()`。业务监听器抛出的运行时异常仍原样传播。
+
+| 错误码 | 含义 |
+|---|---|
+| `CONFIGURATION`、`INVALID_ARGUMENT` | 配置不合法或调用参数错误 |
+| `PLUGIN`、`STORAGE` | 插件发现失败或存储操作异常，可查阅原始异常 |
+| `BROKER_CLOSED`、`ACCESS_DENIED` | Broker 已关闭或读写策略禁止操作 |
+| `DELIVERY`、`SEQUENCE_GAP` | 投递失败或顺序游标不连续 |
+| `TRANSACTION_REQUIRED`、`TRANSACTION_CONFLICT` | 缺少匹配的事务或终态决议冲突 |
+
+已有 PostgreSQL 库需更新 [ripple.publish 函数](ripple-storage-postgresql/src/main/resources/ripple.sql)，才能区分主题不可写（SQLSTATE `RP001`）与缺少订阅（`RP002`）。旧函数返回的通用 SQL 异常仍归为 `STORAGE`。错误码不代表可以直接重试，提交结果未知时请先核对业务键或事务状态。
+
 ## 验证范围
 
 [计划与验收](PLAN.md) 列出实际测试。当前支持集群、广播、历史回放和可选自动清理。请求响应尚未实现。生产前请按真实数据规模验证

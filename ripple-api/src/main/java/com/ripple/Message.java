@@ -18,13 +18,13 @@ public record Message(
 
     public Message {
         if (topic.isBlank() || (orderKey != null && orderKey.isBlank())) {
-            throw new IllegalArgumentException("Blank topic or order key");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Blank topic or order key");
         }
         Objects.requireNonNull(payload);
         headers = Map.copyOf(headers);
         String key = headers.get("ripple.businessKey");
         if (key != null && (key.isBlank() || key.length() > 255)) {
-            throw new IllegalArgumentException("Invalid business key");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid business key");
         }
     }
 
@@ -47,7 +47,7 @@ public record Message(
     /** One-based business sequence, independent of the storage offset. */
     public Message sequenced(String stream, long number) {
         if (stream.isBlank() || number < 1 || orderKey != null) {
-            throw new IllegalArgumentException("Invalid stream sequence");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid stream sequence");
         }
         return header("ripple.stream", stream).header("ripple.sequence", Long.toString(number));
     }

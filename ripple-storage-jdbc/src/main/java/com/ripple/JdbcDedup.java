@@ -50,18 +50,18 @@ enum JdbcDedup {
         }
     }
 
-    boolean consume(DataSource source, StorageEngine.Delivery delivery, String key) {
+    boolean consume(JdbcScope scope, DataSource source, StorageEngine.Delivery delivery, String key) {
         if (key == null || key.isBlank() || key.length() > 255) {
-            throw new IllegalArgumentException("Invalid consumer key");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid consumer key");
         }
         try (Connection connection = source.getConnection()) {
-            if (!JdbcScope.managed(source, connection)) {
-                throw new IllegalStateException("Consumer deduplication requires a transaction");
+            if (!scope.managed(source, connection)) {
+                throw new RippleException(RippleFailure.Code.TRANSACTION_REQUIRED, "Consumer deduplication requires a transaction");
             }
             return insert(connection, delivery.message().topic(), "C" + delivery.group(),
                     key, delivery.id(), true);
         } catch (SQLException e) {
-            throw new IllegalStateException("Consumer deduplication failed", e);
+            throw new RippleException(RippleFailure.Code.STORAGE, "Consumer deduplication failed", e);
         }
     }
 

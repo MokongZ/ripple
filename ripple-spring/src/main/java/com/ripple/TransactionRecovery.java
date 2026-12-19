@@ -23,20 +23,20 @@ final class TransactionRecovery implements SmartLifecycle {
     TransactionRecovery(RippleTemplate template, List<TransactionChecker> checkers,
                         long pollMillis, long retryMillis, int maxChecks) {
         if (maxChecks < 0) {
-            throw new IllegalArgumentException("Negative maxChecks");
+            throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Negative maxChecks");
         }
         this.maxChecks = maxChecks;
         this.template = template;
         this.checkers = List.copyOf(checkers);
         if (pollMillis < 1 || retryMillis < 1) {
-            throw new IllegalArgumentException("Transaction intervals must be positive");
+            throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Transaction intervals must be positive");
         }
         this.pollMillis = pollMillis;
         this.retry = Duration.ofMillis(retryMillis);
         Set<String> topics = new HashSet<>();
         for (TransactionChecker checker : checkers) {
             if (checker.topic().isBlank() || !topics.add(checker.topic())) {
-                throw new IllegalArgumentException("Invalid or duplicate checker: " + checker.topic());
+                throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Invalid or duplicate checker: " + checker.topic());
             }
         }
     }

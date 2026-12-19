@@ -1,5 +1,7 @@
 package com.ripple;
 
+import static com.ripple.JdbcQueueUpdates.update;
+
 import java.sql.*;
 import java.time.*;
 import java.util.*;
@@ -7,8 +9,8 @@ import javax.sql.DataSource;
 
 public final class MysqlStorage implements StorageEngine {
     private static final System.Logger LOG = System.getLogger(MysqlStorage.class.getName());
-    private static final String ACTIVE = " WHERE id=? AND grp=? AND lease=? AND available>?";
     private final DataSource source;
+    private final JdbcScope scope = new JdbcScope();
     private final MysqlCoordination coordination;
 
     public MysqlStorage(DataSource source) {
@@ -18,15 +20,6 @@ public final class MysqlStorage implements StorageEngine {
     public MysqlStorage(DataSource source, MysqlCoordination coordination) {
         this.source = Objects.requireNonNull(source);
         this.coordination = coordination;
-    }
-
-    static int update(Connection c, String sql, Object... args) throws SQLException {
-        try (PreparedStatement s = c.prepareStatement(sql)) {
-            for (int i = 0; i < args.length; i++) {
-                s.setObject(i + 1, args[i]);
-            }
-            return s.executeUpdate();
-        }
     }
 
     public AutoCloseable listen(Runnable wake) {
@@ -45,63 +38,16 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     private <T> T write(JdbcScope.Work<T> operation) {
-        return JdbcScope.run(source, true, operation);
+        return scope.run(source, true, operation);
     }
 
     public boolean advanceSequence(Delivery d, String stream, long sequence) {
-        try (Connection c = source.getConnection()) {
-            if (!JdbcScope.managed(source, c)) {
-                throw new IllegalStateException("Sequence requires a transaction");
-            }
-            String topic = d.message().topic();
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "INSERT INTO ripple_sequence_cursor(topic,grp,stream_key) VALUES(?,?,?) ON DUPLICATE KEY UPDATE applied=applied")) {
-                s.setString(1, topic);
-                s.setString(2, d.group());
-                s.setString(3, stream);
-                s.executeUpdate();
-            }
-            long current;
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "SELECT applied FROM ripple_sequence_cursor WHERE topic=? AND grp=? AND stream_key=? FOR UPDATE")) {
-                s.setString(1, topic);
-                s.setString(2, d.group());
-                s.setString(3, stream);
-                try (ResultSet r = s.executeQuery()) {
-                    if (!r.next()) {
-                        throw new IllegalStateException("Missing cursor");
-                    }
-                    current = r.getLong(1);
-                }
-            }
-            if (sequence <= current) {
-                return false;
-            }
-            if (sequence != current + 1) {
-                throw new IllegalStateException("Sequence gap, expected " + (current + 1));
-            }
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "UPDATE ripple_sequence_cursor SET applied=? WHERE topic=? AND grp=? AND stream_key=?")) {
-                s.setLong(1, sequence);
-                s.setString(2, topic);
-                s.setString(3, d.group());
-                s.setString(4, stream);
-                if (s.executeUpdate() != 1) {
-                    throw new IllegalStateException("Sequence update failed");
-                }
-            }
-            return true;
-        } catch (SQLException e) {
-            throw new IllegalStateException("Sequence advancement failed", e);
-        }
+        return JdbcSequence.MYSQL.advance(scope, source, d, stream, sequence);
     }
 
     public void subscribe(String topic, String group) {
         if (topic.isBlank() || group.isBlank()) {
-            throw new IllegalArgumentException("Empty subscription");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
         admin().createTopic(topic);
         write(c ->
@@ -114,7 +60,7 @@ public final class MysqlStorage implements StorageEngine {
 
     @Override
     public boolean beginConsumption(Delivery delivery, String key) {
-        return JdbcDedup.MYSQL.consume(source, delivery, key);
+        return JdbcDedup.MYSQL.consume(scope, source, delivery, key);
     }
 
     public MessageTransactions transactions() {
@@ -197,7 +143,7 @@ public final class MysqlStorage implements StorageEngine {
             s.setString(1, topic);
             try (ResultSet rows = s.executeQuery()) {
                 if (!rows.next()) {
-                    throw new IllegalStateException("Unknown topic");
+                    throw new RippleException(RippleFailure.Code.ACCESS_DENIED, "Unknown topic");
                 }
             }
         }
@@ -222,7 +168,7 @@ public final class MysqlStorage implements StorageEngine {
                 m.encodedHeaders(),
                 m.topic())
             == 0) {
-            throw new IllegalStateException("Topic not writable");
+            throw new RippleException(RippleFailure.Code.ACCESS_DENIED, "Topic not writable");
         }
         int n =
                 update(
@@ -238,7 +184,7 @@ public final class MysqlStorage implements StorageEngine {
                         due == null ? System.currentTimeMillis() : due,
                         m.topic());
         if (n == 0) {
-            throw new IllegalStateException("No subscription for " + m.topic());
+            throw new RippleException(RippleFailure.Code.DELIVERY, "No subscription for " + m.topic());
         }
         JdbcDedup.MYSQL.remember(c, m, id);
         return id;
@@ -285,35 +231,14 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public boolean ack(Delivery d) {
-        return write(c ->
-                update(
-                        c,
-                        "DELETE FROM ripple_queue" + ACTIVE,
-                        d.id().toString(),
-                        d.group(),
-                        d.lease().toString(),
-                        System.currentTimeMillis())
-                == 1);
+        return write(c -> JdbcQueueUpdates.MYSQL.ack(c, d));
     }
 
     private boolean change(Delivery d, Duration delay, boolean renew, boolean dead) {
         if (delay.isNegative() || (renew && delay.toMillis() < 1)) {
-            throw new IllegalArgumentException();
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");
         }
-        return write(c -> {
-            long now = System.currentTimeMillis();
-            return update(
-                    c,
-                    "UPDATE ripple_queue SET available=?,lease=?,dead=?" + ACTIVE,
-                    now + delay.toMillis(),
-                    renew ? d.lease().toString() : null,
-                    dead ? 1 : 0,
-                    d.id().toString(),
-                    d.group(),
-                    d.lease().toString(),
-                    now)
-                   == 1;
-        });
+        return write(c -> JdbcQueueUpdates.MYSQL.change(c, d, delay, renew, dead));
     }
 
     public boolean retry(Delivery d, Duration delay) {
@@ -330,32 +255,11 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public boolean fail(Delivery d, boolean skip, String reason) {
-        return write(c ->
-                update(
-                        c,
-                        "UPDATE ripple_queue SET dead=1,skipped=?,failure_type=?,lease=NULL"
-                        + ACTIVE,
-                        skip ? 1 : 0,
-                        reason,
-                        d.id().toString(),
-                        d.group(),
-                        d.lease().toString(),
-                        System.currentTimeMillis())
-                == 1);
+        return write(c -> JdbcQueueUpdates.MYSQL.fail(c, d, skip, reason));
     }
 
     public Optional<String> failure(UUID id, String group) {
-        return write(c -> {
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "SELECT failure_type FROM ripple_queue WHERE id=? AND grp=? AND dead=1")) {
-                s.setString(1, id.toString());
-                s.setString(2, group);
-                try (ResultSet r = s.executeQuery()) {
-                    return r.next() ? Optional.ofNullable(r.getString(1)) : Optional.empty();
-                }
-            }
-        });
+        return write(c -> JdbcDeliveryQueries.MYSQL.failure(c, id, group));
     }
 
     public boolean redrive(UUID id, String group) {
@@ -363,19 +267,7 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public long pending(String topic, String group, boolean dead) {
-        return write(c -> {
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "SELECT COUNT(*) FROM ripple_queue WHERE topic=? AND grp=? AND dead=?")) {
-                s.setString(1, topic);
-                s.setString(2, group);
-                s.setInt(3, dead ? 1 : 0);
-                try (ResultSet r = s.executeQuery()) {
-                    r.next();
-                    return r.getLong(1);
-                }
-            }
-        });
+        return write(c -> JdbcDeliveryQueries.MYSQL.pending(c, topic, group, dead));
     }
 
     public RippleAdmin admin() {
@@ -410,23 +302,8 @@ public final class MysqlStorage implements StorageEngine {
 
     public List<UUID> deadLetters(String topic, String group, int limit) {
         if (limit < 1) {
-            throw new IllegalArgumentException();
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");
         }
-        return write(c -> {
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "SELECT id FROM ripple_queue WHERE topic=? AND grp=? AND dead=1 ORDER BY seq LIMIT ?")) {
-                s.setString(1, topic);
-                s.setString(2, group);
-                s.setInt(3, limit);
-                ArrayList<UUID> ids = new ArrayList<UUID>();
-                try (ResultSet r = s.executeQuery()) {
-                    while (r.next()) {
-                        ids.add(UUID.fromString(r.getString(1)));
-                    }
-                }
-                return ids;
-            }
-        });
+        return write(c -> JdbcDeliveryQueries.MYSQL.deadLetters(c, topic, group, limit));
     }
 }

@@ -6,7 +6,7 @@ import java.util.*;
 public interface RippleAdmin {
     static String broadcast(String group, String instance) {
         if (instance.isBlank() || group.isBlank()) {
-            throw new IllegalArgumentException("Missing broadcast identity");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Missing broadcast identity");
         }
         return "@broadcast:" + group.length() + ":" + group + ":" + instance;
     }

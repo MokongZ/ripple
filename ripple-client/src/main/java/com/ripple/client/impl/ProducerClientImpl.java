@@ -19,7 +19,7 @@ public final class ProducerClientImpl implements ProducerClient {
     @Override
     public SendResult saveMsg(Msg msg) {
         if (msg.getTopic() == null) {
-            throw new IllegalArgumentException("Missing topic");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Missing topic");
         }
         Message record = new Message(msg.getTopic(), Objects.requireNonNull(msg.getBody()));
         Properties properties = msg.getProperties();

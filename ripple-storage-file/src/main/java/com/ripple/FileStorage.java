@@ -1,5 +1,7 @@
 package com.ripple;
 
+import static com.ripple.JdbcQueueUpdates.update;
+
 import java.nio.file.Path;
 import java.sql.*;
 import java.time.*;
@@ -7,7 +9,6 @@ import java.util.*;
 
 /** SQLite file. Each operation opens a short-lived connection. */
 public final class FileStorage implements StorageEngine {
-    private static final String ACTIVE = " WHERE id=? AND grp=? AND lease=? AND available>?";
     private final String url;
 
     private static final int SCHEMA_VERSION = 7;
@@ -58,7 +59,7 @@ public final class FileStorage implements StorageEngine {
             if (migrateSchema) {
                 migrate(c);
             } else if (userVersion(c) != SCHEMA_VERSION) {
-                throw new IllegalStateException("Upgrade the RippleMQ file before opening the console");
+                throw new RippleException(RippleFailure.Code.CONFIGURATION, "Upgrade the RippleMQ file before opening the console");
             }
             return null;
         });
@@ -71,7 +72,7 @@ public final class FileStorage implements StorageEngine {
     private static void migrate(Connection c) throws SQLException {
         int version = userVersion(c);
         if (version > SCHEMA_VERSION) {
-            throw new IllegalStateException("Unsupported SQLite schema version " + version);
+            throw new RippleException(RippleFailure.Code.CONFIGURATION, "Unsupported SQLite schema version " + version);
         }
         for (int next = version; next < SCHEMA_VERSION; next++) {
             MIGRATIONS.get(next).apply(c);
@@ -152,15 +153,6 @@ public final class FileStorage implements StorageEngine {
         }
     }
 
-    private static int update(Connection c, String sql, Object... args) throws SQLException {
-        try (PreparedStatement s = c.prepareStatement(sql)) {
-            for (int i = 0; i < args.length; i++) {
-                s.setObject(i + 1, args[i]);
-            }
-            return s.executeUpdate();
-        }
-    }
-
     private <T> T write(Operation<T> fn) {
         try (Connection c = DriverManager.getConnection(url);
              Statement s = c.createStatement()) {
@@ -175,13 +167,13 @@ public final class FileStorage implements StorageEngine {
                 throw e;
             }
         } catch (SQLException e) {
-            throw new IllegalStateException("SQLite operation failed", e);
+            throw new RippleException(RippleFailure.Code.STORAGE, "SQLite operation failed", e);
         }
     }
 
     public void subscribe(String topic, String group) {
         if (topic.isBlank() || group.isBlank()) {
-            throw new IllegalArgumentException("Empty subscription");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
         admin().createTopic(topic);
         write(c -> update(c, "INSERT OR IGNORE INTO sub VALUES (?,?)", topic, group));
@@ -253,7 +245,7 @@ public final class FileStorage implements StorageEngine {
                 m.encodedHeaders(),
                 m.topic())
             == 0) {
-            throw new IllegalStateException("Topic not writable");
+            throw new RippleException(RippleFailure.Code.ACCESS_DENIED, "Topic not writable");
         }
         int n =
                 update(
@@ -269,7 +261,7 @@ public final class FileStorage implements StorageEngine {
                         due == null ? System.currentTimeMillis() : due,
                         m.topic());
         if (n == 0) {
-            throw new IllegalStateException("No subscription for " + m.topic());
+            throw new RippleException(RippleFailure.Code.DELIVERY, "No subscription for " + m.topic());
         }
         JdbcDedup.FILE.remember(c, m, id);
         return id;
@@ -303,35 +295,14 @@ public final class FileStorage implements StorageEngine {
     }
 
     public boolean ack(Delivery d) {
-        return write(c ->
-                update(
-                        c,
-                        "DELETE FROM queue" + ACTIVE,
-                        d.id().toString(),
-                        d.group(),
-                        d.lease().toString(),
-                        System.currentTimeMillis())
-                == 1);
+        return write(c -> JdbcQueueUpdates.FILE.ack(c, d));
     }
 
     private boolean change(Delivery d, Duration delay, boolean renew, boolean dead) {
         if (delay.isNegative() || (renew && delay.toMillis() < 1)) {
-            throw new IllegalArgumentException();
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");
         }
-        return write(c -> {
-            long now = System.currentTimeMillis();
-            return update(
-                    c,
-                    "UPDATE queue SET available=?,lease=?,dead=?" + ACTIVE,
-                    now + delay.toMillis(),
-                    renew ? d.lease().toString() : null,
-                    dead ? 1 : 0,
-                    d.id().toString(),
-                    d.group(),
-                    d.lease().toString(),
-                    now)
-                   == 1;
-        });
+        return write(c -> JdbcQueueUpdates.FILE.change(c, d, delay, renew, dead));
     }
 
     public boolean retry(Delivery d, Duration delay) {
@@ -351,32 +322,11 @@ public final class FileStorage implements StorageEngine {
     }
 
     public boolean fail(Delivery d, boolean skip, String reason) {
-        return write(c ->
-                update(
-                        c,
-                        "UPDATE queue SET dead=1,skipped=?,failure_type=?,lease=NULL"
-                        + ACTIVE,
-                        skip ? 1 : 0,
-                        reason,
-                        d.id().toString(),
-                        d.group(),
-                        d.lease().toString(),
-                        System.currentTimeMillis())
-                == 1);
+        return write(c -> JdbcQueueUpdates.FILE.fail(c, d, skip, reason));
     }
 
     public Optional<String> failure(UUID id, String group) {
-        return write(c -> {
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "SELECT failure_type FROM queue WHERE id=? AND grp=? AND dead=1")) {
-                s.setString(1, id.toString());
-                s.setString(2, group);
-                try (ResultSet r = s.executeQuery()) {
-                    return r.next() ? Optional.ofNullable(r.getString(1)) : Optional.empty();
-                }
-            }
-        });
+        return write(c -> JdbcDeliveryQueries.FILE.failure(c, id, group));
     }
 
     public boolean redrive(UUID id, String group) {
@@ -389,19 +339,7 @@ public final class FileStorage implements StorageEngine {
     }
 
     public long pending(String topic, String group, boolean dead) {
-        return write(c -> {
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "SELECT COUNT(*) FROM queue WHERE topic=? AND grp=? AND dead=?")) {
-                s.setString(1, topic);
-                s.setString(2, group);
-                s.setInt(3, dead ? 1 : 0);
-                try (ResultSet r = s.executeQuery()) {
-                    r.next();
-                    return r.getLong(1);
-                }
-            }
-        });
+        return write(c -> JdbcDeliveryQueries.FILE.pending(c, topic, group, dead));
     }
 
     public RippleAdmin admin() {
@@ -429,23 +367,8 @@ public final class FileStorage implements StorageEngine {
 
     public List<UUID> deadLetters(String topic, String group, int limit) {
         if (limit < 1) {
-            throw new IllegalArgumentException();
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");
         }
-        return write(c -> {
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "SELECT id FROM queue WHERE topic=? AND grp=? AND dead=1 ORDER BY seq LIMIT ?")) {
-                s.setString(1, topic);
-                s.setString(2, group);
-                s.setInt(3, limit);
-                ArrayList<UUID> ids = new ArrayList<UUID>();
-                try (ResultSet r = s.executeQuery()) {
-                    while (r.next()) {
-                        ids.add(UUID.fromString(r.getString(1)));
-                    }
-                }
-                return ids;
-            }
-        });
+        return write(c -> JdbcDeliveryQueries.FILE.deadLetters(c, topic, group, limit));
     }
 }

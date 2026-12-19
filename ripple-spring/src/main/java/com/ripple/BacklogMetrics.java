@@ -36,7 +36,7 @@ final class BacklogMetrics implements AutoCloseable {
 
     BacklogMetrics(DefaultBroker broker, MeterRegistry registry, long interval, int maxChecks) {
         if (interval < 1) {
-            throw new IllegalArgumentException("ripple.metrics.interval-millis must be positive");
+            throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "ripple.metrics.interval-millis must be positive");
         }
         this.broker = broker;
         this.registry = registry;

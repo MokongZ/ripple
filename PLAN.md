@@ -99,3 +99,15 @@ ripple-console 通过 SPI 连接三种存储，默认仅本机只读，死信重
 - 事件、耗时和积压指标增加 mode 标签。ObservabilityTest 在同一主题建立名为 broadcast 的普通消费组和两个广播实例，验证两类积压独立统计，广播实例 ID 不进入指标。
 - 广播指标按逻辑组名聚合。待确认事务提供总量、回查耗尽、最长等待时长指标及两条告警。控制台将人工决议和死信重投分开授权。
 - JDBC 通过 ServiceLoader 查找 JdbcTransactionContext。Spring 事务适配器由 ripple-spring 提供，打包时需保留 META-INF/services。拆出重投、消息头投影、监听器校验、观察者分发及事务指标采集。
+
+## 第十二阶段 · 核心架构重构
+
+- 12.1 保留 DefaultBroker 的公开接口。BrokerRuntime 管理订阅、续租调度、心跳及清理，SubscriptionPool 管理消费线程、唤醒和停机。restartIsolatesSubscriptionHandles 验证停机重启后旧句柄不会影响新订阅。
+- 12.2 RippleListeners 负责 Spring 生命周期。ListenerScanner 发现并校验监听器，ListenerRegistration 生成重试和订阅配置，ListenerInvoker 处理代理调用与泛型参数转换，ListenerHandler 负责过滤、幂等、顺序校验和事务内 ACK。全部监听器通过扫描后才开始订阅。
+- listenerFiltersBeforeGenericConversion 验证不匹配的标签跳过 JSON 解析，后续同键消息按泛型列表转换并正常确认。
+- 12.3 JdbcDeliveryQueries 统一三种存储的积压计数、死信列表和失败原因查询。JdbcSequence 统一 PostgreSQL 与 MySQL 的事务内顺序游标推进。JdbcQueueUpdates 统一 MySQL 与 SQLite 的 ACK、重试、续租和死信更新，毫秒截止时间使用精确加法检测溢出。PostgreSQL 保留数据库时钟与原生 UUID，认领、加锁和事务边界仍由各插件处理。
+- StoreContract 验证死信按消费组隔离、拒绝无效查询上限，以及新投递产生后旧租约无法续租、重试或写入死信。
+- 12.4 ripple-api 提供 RippleFailure 及分类错误码。保留参数异常、状态异常的原有继承关系和底层异常。AdminContract 检查主题写入策略拒绝的统一分类。
+- 12.5 RippleSettings 在 Spring 应用启动时统一读取和校验公共配置。InfrastructureTest 验证非法配置不创建 SQLite 文件，覆盖数值范围、时间溢出和枚举转换。
+- 12.6 StorageProvider 支持指定类加载器，StorageName 允许推迟插件实例化。InfrastructureTest 验证类加载器隔离、旧式插件、同名冲突和未选中插件的构造隔离。
+- 12.7 ArchitectureTest 随 Maven 测试检查根 POM 的模块清单及模块 POM 中直接声明的非测试依赖，包含 profile 中的声明。反例覆盖核心层依赖 Spring、JDBC 公共层反向依赖核心层和存储插件相互引用。该检查不解析传递依赖。

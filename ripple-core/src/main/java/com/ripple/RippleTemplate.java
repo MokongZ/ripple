@@ -113,7 +113,7 @@ public record RippleTemplate(DefaultBroker broker) {
 
     public UUID sendDelayed(String topic, String body, Duration delay) {
         if (delay.isNegative()) {
-            throw new IllegalArgumentException("Negative delay");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative delay");
         }
         return send(new Message(topic, body).at(Instant.now().plus(delay)));
     }

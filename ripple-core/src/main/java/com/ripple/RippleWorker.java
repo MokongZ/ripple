@@ -67,7 +67,7 @@ public record RippleWorker(
     public RippleWorker {
         Objects.requireNonNull(handler);
         if (lease.toMillis() < 3 || policy == null || maxRetries < 0) {
-            throw new IllegalArgumentException("Invalid consumer policy");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid consumer policy");
         }
     }
 
@@ -188,7 +188,7 @@ public record RippleWorker(
             }
             if (!accepted) {
                 report(d, "LEASE_LOST", start, error);
-                throw new IllegalStateException(action + " lease expired for " + d.id(), error);
+                throw new RippleException(RippleFailure.Code.DELIVERY, action + " lease expired for " + d.id(), error);
             }
             if (error != null) {
                 LOG.log(

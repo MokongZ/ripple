@@ -19,7 +19,9 @@ public final class AdminContract {
         assertTrue(
                 admin.clients(Instant.EPOCH).stream().anyMatch(n -> n.instance().equals("node")));
         admin.rule(topic, RippleAdmin.Rule.READ);
-        assertThrows(IllegalStateException.class, () -> s.append(new Message(topic, "no")));
+        RippleException denied = assertThrows(RippleException.class,
+                () -> s.append(new Message(topic, "no")));
+        assertEquals(RippleFailure.Code.ACCESS_DENIED, denied.code());
         admin.rule(topic, RippleAdmin.Rule.WRITE);
         UUID id = s.append(new Message(topic, "one").header("tag", "订单&=+").ordered("key"));
         String trace = "a&b=c +%";

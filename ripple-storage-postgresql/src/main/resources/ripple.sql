@@ -160,7 +160,7 @@ RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     IF
 NOT EXISTS(SELECT FROM ripple.catalog WHERE topic=t AND policy IN ('FULL','WRITE')) THEN
-        RAISE EXCEPTION 'Topic not writable';
+        RAISE EXCEPTION 'Topic not writable' USING ERRCODE = 'RP001';
 END IF;
     IF
 k IS NOT NULL THEN
@@ -173,7 +173,7 @@ SELECT mid, grp, coalesce(due, statement_timestamp())
 FROM ripple.subscription
 WHERE topic = t;
 IF
-NOT FOUND THEN RAISE EXCEPTION 'No subscriber for topic %', t;
+NOT FOUND THEN RAISE EXCEPTION 'No subscriber for topic %', t USING ERRCODE = 'RP002';
 END IF;
     PERFORM
 pg_notify('ripple_ready', '');

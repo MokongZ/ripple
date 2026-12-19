@@ -31,6 +31,9 @@ public final class StoreContract {
                         null);
         assertTrue(worker.poll());
         assertEquals(List.of(id), s.deadLetters(topic, "a", 10));
+        assertTrue(s.deadLetters(topic, "b", 10).isEmpty());
+        assertTrue(s.failure(id, "b").isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> s.deadLetters(topic, "a", 0));
         assertTrue(s.claim(topic, "a", lease).isEmpty());
         assertEquals(1, s.pending(topic, "a", true));
         assertEquals(2, s.pending(topic, "b", false));
@@ -44,6 +47,11 @@ public final class StoreContract {
             assertFalse(s.ack(d));
             StorageEngine.Delivery retry = s.claim(topic, grp, lease).orElseThrow();
             assertEquals(id, retry.id());
+            assertFalse(s.renew(d, lease));
+            assertFalse(s.retry(d, Duration.ZERO));
+            assertFalse(s.fail(d, true, "stale"));
+            assertTrue(s.failure(id, grp).isEmpty());
+            assertEquals(0, s.pending(topic, grp, true));
             assertTrue(s.ack(retry));
             StorageEngine.Delivery second = s.claim(topic, grp, lease).orElseThrow();
             assertEquals(tail, second.id());

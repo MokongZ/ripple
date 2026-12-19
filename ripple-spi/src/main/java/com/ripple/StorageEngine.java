@@ -49,7 +49,7 @@ public interface StorageEngine {
 
     static void validateClaim(Duration lease, int limit) {
         if (lease.toMillis() < 1 || limit < 1 || limit > 256) {
-            throw new IllegalArgumentException("Positive lease and batch size 1..256 required");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Positive lease and batch size 1..256 required");
         }
     }
 

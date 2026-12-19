@@ -36,60 +36,14 @@ public final class PostgresStorage implements StorageEngine {
     private static final String ACTIVE =
             " WHERE id=? AND grp=? AND lease=? AND available>clock_timestamp()";
     private final DataSource source;
+    private final JdbcScope scope = new JdbcScope();
 
     public PostgresStorage(DataSource source) {
         this.source = source;
     }
 
     public boolean advanceSequence(Delivery d, String stream, long sequence) {
-        try (Connection c = source.getConnection()) {
-            if (!JdbcScope.managed(source, c)) {
-                throw new IllegalStateException("Sequence requires a transaction");
-            }
-            String topic = d.message().topic();
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "INSERT INTO ripple.sequence_cursor(topic,grp,stream_key) VALUES(?,?,?) ON CONFLICT DO NOTHING")) {
-                s.setString(1, topic);
-                s.setString(2, d.group());
-                s.setString(3, stream);
-                s.executeUpdate();
-            }
-            long current;
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "SELECT applied FROM ripple.sequence_cursor WHERE topic=? AND grp=? AND stream_key=? FOR UPDATE")) {
-                s.setString(1, topic);
-                s.setString(2, d.group());
-                s.setString(3, stream);
-                try (ResultSet r = s.executeQuery()) {
-                    if (!r.next()) {
-                        throw new IllegalStateException("Missing cursor");
-                    }
-                    current = r.getLong(1);
-                }
-            }
-            if (sequence <= current) {
-                return false;
-            }
-            if (sequence != current + 1) {
-                throw new IllegalStateException("Sequence gap, expected " + (current + 1));
-            }
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 "UPDATE ripple.sequence_cursor SET applied=? WHERE topic=? AND grp=? AND stream_key=?")) {
-                s.setLong(1, sequence);
-                s.setString(2, topic);
-                s.setString(3, d.group());
-                s.setString(4, stream);
-                if (s.executeUpdate() != 1) {
-                    throw new IllegalStateException("Sequence update failed");
-                }
-            }
-            return true;
-        } catch (SQLException e) {
-            throw new IllegalStateException("Sequence advancement failed", e);
-        }
+        return JdbcSequence.POSTGRES.advance(scope, source, d, stream, sequence);
     }
 
     public boolean usesResource(Object resource) {
@@ -112,7 +66,7 @@ public final class PostgresStorage implements StorageEngine {
 
     public void subscribe(String topic, String group) {
         if (topic.isBlank() || group.isBlank()) {
-            throw new IllegalArgumentException("Empty subscription");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
         execute(
                 "WITH topic AS (INSERT INTO ripple.catalog VALUES (?) ON CONFLICT DO NOTHING) INSERT INTO ripple.subscription VALUES (?,?) ON CONFLICT DO NOTHING",
@@ -124,7 +78,7 @@ public final class PostgresStorage implements StorageEngine {
 
     @Override
     public boolean beginConsumption(Delivery delivery, String key) {
-        return JdbcDedup.POSTGRES.consume(source, delivery, key);
+        return JdbcDedup.POSTGRES.consume(scope, source, delivery, key);
     }
 
     public MessageTransactions transactions() {
@@ -270,7 +224,7 @@ public final class PostgresStorage implements StorageEngine {
 
     public boolean retry(Delivery d, Duration delay) {
         if (delay.isNegative()) {
-            throw new IllegalArgumentException("Negative delay");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative delay");
         }
         return execute(
                 """
@@ -288,7 +242,7 @@ public final class PostgresStorage implements StorageEngine {
 
     public boolean renew(Delivery d, Duration lease) {
         if (lease.toMillis() < 1) {
-            throw new IllegalArgumentException("Invalid lease");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid lease");
         }
         return execute(
                 "UPDATE ripple.delivery SET available=clock_timestamp()+? * interval '1 millisecond'"
@@ -325,15 +279,7 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     public Optional<String> failure(UUID id, String group) {
-        return execute(
-                "SELECT failure_type FROM ripple.delivery WHERE id=? AND grp=? AND dead",
-                s -> {
-                    try (ResultSet r = s.executeQuery()) {
-                        return r.next() ? Optional.ofNullable(r.getString(1)) : Optional.empty();
-                    }
-                },
-                id,
-                group);
+        return transaction(c -> JdbcDeliveryQueries.POSTGRES.failure(c, id, group));
     }
 
     public boolean redrive(UUID id, String group) {
@@ -341,17 +287,7 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     public long pending(String topic, String group, boolean dead) {
-        return execute(
-                "SELECT count(*) FROM ripple.delivery JOIN ripple.message USING(id) WHERE topic=? AND grp=? AND dead=?",
-                s -> {
-                    try (ResultSet r = s.executeQuery()) {
-                        r.next();
-                        return r.getLong(1);
-                    }
-                },
-                topic,
-                group,
-                dead);
+        return transaction(c -> JdbcDeliveryQueries.POSTGRES.pending(c, topic, group, dead));
     }
 
     public int purge(Instant before) {
@@ -426,25 +362,9 @@ public final class PostgresStorage implements StorageEngine {
 
     public List<UUID> deadLetters(String topic, String group, int limit) {
         if (limit < 1) {
-            throw new IllegalArgumentException();
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");
         }
-        return execute(
-                """
-                SELECT id FROM ripple.delivery JOIN ripple.message USING(id)
-                WHERE topic=? AND grp=? AND dead ORDER BY seq LIMIT ?
-                        """,
-                s -> {
-                    ArrayList<UUID> ids = new ArrayList<UUID>();
-                    try (ResultSet r = s.executeQuery()) {
-                        while (r.next()) {
-                            ids.add(r.getObject(1, UUID.class));
-                        }
-                    }
-                    return ids;
-                },
-                topic,
-                group,
-                limit);
+        return transaction(c -> JdbcDeliveryQueries.POSTGRES.deadLetters(c, topic, group, limit));
     }
 
     public RippleAdmin admin() {
@@ -456,7 +376,19 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     private <T> T transaction(JdbcScope.Work<T> work) {
-        return JdbcScope.run(source, false, work);
+        try {
+            return scope.run(source, false, work);
+        } catch (RippleException failure) {
+            if (failure.getCause() instanceof SQLException sql) {
+                if ("RP001".equals(sql.getSQLState())) {
+                    throw new RippleException(RippleFailure.Code.ACCESS_DENIED, "Topic not writable", sql);
+                }
+                if ("RP002".equals(sql.getSQLState())) {
+                    throw new RippleException(RippleFailure.Code.DELIVERY, "No subscription", sql);
+                }
+            }
+            throw failure;
+        }
     }
 
     private interface Action<T> {

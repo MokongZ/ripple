@@ -4,21 +4,27 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.util.List;
+import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import javax.sql.DataSource;
 
 /** Pool defaults describe the connection, not the owner of its transaction. */
 final class JdbcScope {
-    private static final List<JdbcTransactionContext> CONTEXTS =
-            ServiceLoader.load(JdbcTransactionContext.class).stream()
-                    .map(ServiceLoader.Provider::get).toList();
+    private final List<JdbcTransactionContext> contexts;
 
-    private JdbcScope() {
+    JdbcScope() {
+        try {
+            contexts = ServiceLoader.load(JdbcTransactionContext.class).stream()
+                    .map(ServiceLoader.Provider::get).toList();
+        } catch (ServiceConfigurationError | LinkageError failure) {
+            throw new RippleException(RippleFailure.Code.PLUGIN,
+                    "Transaction context discovery failed", failure);
+        }
     }
 
-    static boolean managed(DataSource source, Connection connection) throws SQLException {
+    boolean managed(DataSource source, Connection connection) throws SQLException {
         if (!connection.getAutoCommit()) {
-            for (JdbcTransactionContext context : CONTEXTS) {
+            for (JdbcTransactionContext context : contexts) {
                 if (context.bound(source, connection)) {
                     return true;
                 }
@@ -31,7 +37,7 @@ final class JdbcScope {
         T run(Connection connection) throws SQLException;
     }
 
-    static <T> T run(DataSource source, boolean readCommitted, Work<T> work) {
+    <T> T run(DataSource source, boolean readCommitted, Work<T> work) {
         try (Connection c = source.getConnection()) {
             boolean external = managed(source, c);
             if (!external) {
@@ -65,7 +71,7 @@ final class JdbcScope {
                 throw failure;
             }
         } catch (SQLException failure) {
-            throw new IllegalStateException("RippleMQ JDBC transaction failed", failure);
+            throw new RippleException(RippleFailure.Code.STORAGE, "RippleMQ JDBC transaction failed", failure);
         }
     }
 }

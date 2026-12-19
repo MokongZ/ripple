@@ -2,6 +2,7 @@ package com.ripple;
 
 import javax.sql.DataSource;
 
+@StorageName("mysql")
 public final class MysqlProvider implements StorageProvider {
     public String name() {
         return "mysql";

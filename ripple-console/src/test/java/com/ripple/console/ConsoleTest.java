@@ -50,7 +50,7 @@ class ConsoleTest {
         }
         try (Console console = new Console(store, token, false, true, 0)) {
             assertEquals(400, request(console, action, true, "wrong").statusCode());
-            assertEquals(409, request(console, action.replace("=0", "=1"), true, id.toString()).statusCode());
+            assertEquals(409, request(console, action.replace("generation=0", "generation=1"), true, id.toString()).statusCode());
             assertEquals(200, request(console, action, true, id.toString()).statusCode());
             assertEquals(409, request(console, action.replace("commit", "rollback"), true,
                     id.toString()).statusCode());

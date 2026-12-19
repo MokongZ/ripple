@@ -13,7 +13,7 @@ public record StorageContext(
     public <T> T require(Class<T> type) {
         Object resource = resources.apply(type);
         if (resource == null) {
-            throw new IllegalStateException("Missing storage resource: " + type.getName());
+            throw new RippleException(RippleFailure.Code.CONFIGURATION, "Missing storage resource: " + type.getName());
         }
         return type.cast(resource);
     }

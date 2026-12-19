@@ -31,7 +31,7 @@ abstract class PostgresAdmin extends JdbcAdmin {
             s.setString(2, topic);
             try (ResultSet r = s.executeQuery()) {
                 if (r.next()) {
-                    throw new IllegalStateException("Active deliveries");
+                    throw new RippleException(RippleFailure.Code.DELIVERY, "Active deliveries");
                 }
             }
         }

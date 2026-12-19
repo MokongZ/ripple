@@ -21,7 +21,18 @@ public record BrokerTiming(
 
     private static void requirePositive(String name, Duration value) {
         if (value == null || value.isZero() || value.isNegative()) {
-            throw new IllegalArgumentException("Invalid " + name + ": " + value);
+            throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Invalid " + name + ": " + value);
+        }
+        try {
+            if ("shutdownTimeout".equals(name)) {
+                value.toNanos();
+            } else if (value.toMillis() < 1) {
+                throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION,
+                        name + " must be at least one millisecond");
+            }
+        } catch (ArithmeticException overflow) {
+            throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION,
+                    "Duration overflow: " + name, overflow);
         }
     }
 }

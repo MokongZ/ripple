@@ -5,7 +5,6 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
 import org.springframework.context.annotation.Bean;
-import org.springframework.core.env.Environment;
 
 import java.util.concurrent.TimeUnit;
 
@@ -41,10 +40,8 @@ public class RippleMetricsConfiguration {
 
     @Bean(initMethod = "start", destroyMethod = "close")
     @ConditionalOnProperty(name = "ripple.metrics.backlog-enabled", havingValue = "true")
-    BacklogMetrics rippleBacklogMetrics(DefaultBroker broker, MeterRegistry registry, Environment env) {
-        return new BacklogMetrics(broker, registry,
-                env.getProperty("ripple.metrics.interval-millis", Long.class, 15000L),
-                env.getProperty("ripple.transaction.max-checks", Integer.class, 0));
+    BacklogMetrics rippleBacklogMetrics(DefaultBroker broker, MeterRegistry registry, RippleSettings settings) {
+        return new BacklogMetrics(broker, registry, settings.metricsInterval(), settings.maxChecks());
     }
 
     @Bean

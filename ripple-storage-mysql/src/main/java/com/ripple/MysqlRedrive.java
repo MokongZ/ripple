@@ -39,7 +39,7 @@ final class MysqlRedrive {
                 }
             }
         }
-        return MysqlStorage.update(c, "UPDATE ripple_queue SET dead=0,skipped=0,failure_type=NULL,"
+        return JdbcQueueUpdates.update(c, "UPDATE ripple_queue SET dead=0,skipped=0,failure_type=NULL,"
                 + "attempts=0,available=0 WHERE id=? AND grp=? AND dead=1",
                 id.toString(), group) == 1;
     }

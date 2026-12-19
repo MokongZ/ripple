@@ -2,6 +2,7 @@ package com.ripple;
 
 import javax.sql.DataSource;
 
+@StorageName("postgresql")
 public final class PostgresProvider implements StorageProvider {
     public String name() {
         return "postgresql";

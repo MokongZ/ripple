@@ -32,7 +32,7 @@ abstract class JdbcTransactions implements MessageTransactions {
 
     private long deadline(Duration delay) {
         if (delay.toMillis() < 1) {
-            throw new IllegalArgumentException("Check interval must be at least one millisecond");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Check interval must be at least one millisecond");
         }
         return Math.addExact(System.currentTimeMillis(), delay.toMillis());
     }
@@ -71,7 +71,7 @@ abstract class JdbcTransactions implements MessageTransactions {
     @Override
     public List<Pending> pending(int limit) {
         if (limit < 1 || limit > 1000) {
-            throw new IllegalArgumentException("Limit 1..1000");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Limit 1..1000");
         }
         return transaction(c -> {
             String sql = "SELECT tx_id,topic,prepared_at,next_check,checks,check_base FROM " + table
@@ -94,7 +94,7 @@ abstract class JdbcTransactions implements MessageTransactions {
     @Override
     public Summary summary(int maxChecks) {
         if (maxChecks < 0) {
-            throw new IllegalArgumentException("Negative maxChecks");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative maxChecks");
         }
         return transaction(c -> {
             String sql = "SELECT count(*),sum(CASE WHEN checks-check_base>=? AND next_check<=?"
@@ -166,7 +166,7 @@ abstract class JdbcTransactions implements MessageTransactions {
     public Status resolve(UUID id, State decision, Check check) {
         Objects.requireNonNull(decision);
         if (decision == State.PREPARED || (check != null && !check.transactionId().equals(id))) {
-            throw new IllegalArgumentException("Invalid transaction decision");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid transaction decision");
         }
         Resolution result = transaction(c -> {
             Status current;
@@ -178,7 +178,7 @@ abstract class JdbcTransactions implements MessageTransactions {
                     current = read(row, id);
                     if (current.state() != State.PREPARED) {
                         if (check == null && current.state() != decision) {
-                            throw new IllegalStateException("Transaction already " + current.state());
+                            throw new RippleException(RippleFailure.Code.TRANSACTION_CONFLICT, "Transaction already " + current.state());
                         }
                         return new Resolution(current, false);
                     }
@@ -214,7 +214,7 @@ abstract class JdbcTransactions implements MessageTransactions {
     public Optional<Check> claimCheck(String topic, Duration retryAfter, int maxChecks) {
         return transaction(c -> {
             if (maxChecks < 0) {
-                throw new IllegalArgumentException("Negative maxChecks");
+                throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative maxChecks");
             }
             String sql = "SELECT * FROM " + table
                     + " WHERE topic=? AND tx_state='PREPARED' AND next_check<=? AND checks-check_base<?"

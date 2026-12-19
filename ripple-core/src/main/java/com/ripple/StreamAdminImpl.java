@@ -24,7 +24,7 @@ public final class StreamAdminImpl implements StreamAdmin {
             || name.contains("%RETRY%")
             || name.startsWith("@broadcast:")
             || name.chars().anyMatch(Character::isWhitespace)) {
-            throw new IllegalArgumentException("Invalid EMS name");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid EMS name");
         }
     }
 
@@ -46,7 +46,7 @@ public final class StreamAdminImpl implements StreamAdmin {
 
     public boolean createTopic(String name, int type) {
         if (type != TopicConstant.TYPE_NORMAL) {
-            throw new IllegalArgumentException("Retry and dead letter are delivery states");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Retry and dead letter are delivery states");
         }
         validate(name);
         if (existTopic(name)) {

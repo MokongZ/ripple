@@ -27,7 +27,7 @@ abstract class FileAdmin extends JdbcAdmin {
             s.setLong(3, System.currentTimeMillis());
             try (ResultSet r = s.executeQuery()) {
                 if (r.next()) {
-                    throw new IllegalStateException("Active deliveries");
+                    throw new RippleException(RippleFailure.Code.DELIVERY, "Active deliveries");
                 }
             }
         }
