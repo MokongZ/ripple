@@ -129,13 +129,29 @@ public abstract class JdbcAdmin implements RippleAdmin {
     public boolean deleteTopic(String topic) {
         return transaction(c -> {
             lock(c);
-            return update(
-                    c,
-                    "DELETE FROM #catalog WHERE topic=? AND NOT EXISTS (SELECT 1 FROM #sub WHERE topic=?) AND NOT EXISTS (SELECT 1 FROM #history WHERE topic=?)",
-                    topic,
-                    topic,
-                    topic)
-                   > 0;
+            // Wait for concurrent prepare before evaluating PREPARED in a fresh statement.
+            if (!prefix.isEmpty()) {
+                try (PreparedStatement guard = c.prepareStatement(
+                        sql("SELECT topic FROM #catalog WHERE topic=? FOR UPDATE"))) {
+                    guard.setString(1, topic);
+                    try (ResultSet rows = guard.executeQuery()) {
+                        if (!rows.next()) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            boolean deleted = update(c, """
+                    DELETE FROM #catalog WHERE topic=?
+                    AND NOT EXISTS (SELECT 1 FROM #sub WHERE topic=?)
+                    AND NOT EXISTS (SELECT 1 FROM #history WHERE topic=?)
+                    AND NOT EXISTS (SELECT 1 FROM #message_tx WHERE topic=? AND tx_state='PREPARED')
+                    """, topic, topic, topic, topic) > 0;
+            if (deleted && !prefix.isEmpty()) {
+                update(c, "DELETE FROM #consumer_dedup WHERE topic=?", topic);
+                update(c, "DELETE FROM #sequence_cursor WHERE topic=?", topic);
+            }
+            return deleted;
         });
     }
 
@@ -155,10 +171,38 @@ public abstract class JdbcAdmin implements RippleAdmin {
                 Instant.ofEpochMilli(r.getLong("created")));
     }
 
-    public List<Entry> messages(String topic, long from, int limit) {
+    private String metadataQuery() {
+        return "SELECT seq,id,topic,created," + HistoryProjection.trace(prefix)
+                + " AS trace_header FROM #history";
+    }
+
+    private Metadata metadata(ResultSet row) throws SQLException {
+        UUID id = UUID.fromString(row.getString("id"));
+        return new Metadata(row.getLong("seq"), id, row.getString("topic"),
+                Instant.ofEpochMilli(row.getLong("created")),
+                Message.decode(row.getString("trace_header")).getOrDefault("traceId", id.toString()));
+    }
+
+    @Override
+    public Optional<Metadata> metadata(UUID id) {
+        return list(metadataQuery() + " WHERE id=?", this::metadata, idParameter(id)).stream().findFirst();
+    }
+
+    @Override
+    public List<Metadata> metadata(String topic, long from, int limit) {
+        validateLimit(limit);
+        return list(metadataQuery() + " WHERE topic=? AND seq>=? ORDER BY seq LIMIT ?",
+                this::metadata, topic, from, limit);
+    }
+
+    private static void validateLimit(int limit) {
         if (limit < 1 || limit > 1000) {
             throw new IllegalArgumentException("Limit 1..1000");
         }
+    }
+
+    public List<Entry> messages(String topic, long from, int limit) {
+        validateLimit(limit);
         return list(
                 "SELECT * FROM #history WHERE topic=? AND seq>=? ORDER BY seq LIMIT ?",
                 this::entry,

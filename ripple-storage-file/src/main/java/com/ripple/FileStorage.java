@@ -10,17 +10,56 @@ public final class FileStorage implements StorageEngine {
     private static final String ACTIVE = " WHERE id=? AND grp=? AND lease=? AND available>?";
     private final String url;
 
-    private static final int SCHEMA_VERSION = 3;
+    private static final int SCHEMA_VERSION = 7;
     private static final List<Migration> MIGRATIONS =
             List.of(
                     FileStorage::initialSchema,
                     FileStorage::addDeliveryFlags,
-                    FileStorage::addHistoryHeaders);
+                    FileStorage::addHistoryHeaders,
+                    FileStorage::addDedup,
+                    c -> update(c, "CREATE INDEX IF NOT EXISTS q_available "
+                            + "ON queue(topic,grp,dead,available,seq)"),
+                    FileStorage::addTransactions,
+                    c -> {
+                        update(c, "ALTER TABLE message_tx ADD COLUMN prepared_at INTEGER");
+                        update(c, "ALTER TABLE message_tx ADD COLUMN check_base INTEGER NOT NULL DEFAULT 0");
+                        update(c, "UPDATE message_tx SET prepared_at=? WHERE tx_state='PREPARED'",
+                                System.currentTimeMillis());
+                    });
+
+    private static void addTransactions(Connection c) throws SQLException {
+        update(c, "CREATE TABLE message_tx(tx_id TEXT PRIMARY KEY, topic TEXT NOT NULL,"
+                + "body TEXT, order_key TEXT, due TEXT, headers TEXT, next_check INTEGER,"
+                + "tx_state TEXT NOT NULL, checks INTEGER NOT NULL, published_id TEXT)");
+        update(c, "CREATE INDEX tx_due ON message_tx(topic,tx_state,next_check,tx_id)");
+    }
+
+    private static void addDedup(Connection c) throws SQLException {
+        update(c, "CREATE TABLE dedup(topic TEXT,scope_key TEXT,dedup_key TEXT,id TEXT NOT NULL,"
+                + "PRIMARY KEY(topic,scope_key,dedup_key))");
+        update(c, "CREATE INDEX dedup_id ON dedup(id)");
+        update(c, "CREATE TRIGGER forget_key AFTER DELETE ON history "
+                + "BEGIN DELETE FROM dedup WHERE id=OLD.id; END");
+    }
 
     public FileStorage(Path file) {
-        url = "jdbc:sqlite:" + file.toAbsolutePath();
+        this(file, true);
+    }
+
+    /** Open an existing database without creating or migrating its schema. */
+    public static FileStorage openExisting(Path file) {
+        return new FileStorage(file, false);
+    }
+
+    private FileStorage(Path file, boolean migrateSchema) {
+        url = migrateSchema ? "jdbc:sqlite:" + file.toAbsolutePath()
+                : "jdbc:sqlite:" + file.toAbsolutePath().toUri() + "?mode=rw";
         write(c -> {
-            migrate(c);
+            if (migrateSchema) {
+                migrate(c);
+            } else if (userVersion(c) != SCHEMA_VERSION) {
+                throw new IllegalStateException("Upgrade the RippleMQ file before opening the console");
+            }
             return null;
         });
     }
@@ -148,6 +187,18 @@ public final class FileStorage implements StorageEngine {
         write(c -> update(c, "INSERT OR IGNORE INTO sub VALUES (?,?)", topic, group));
     }
 
+    public MessageTransactions transactions() {
+        return new JdbcTransactions("message_tx", true) {
+            <T> T transaction(Work<T> work) {
+                return write(work::run);
+            }
+
+            UUID publish(Connection c, Message message) throws SQLException {
+                return append(c, message);
+            }
+        };
+    }
+
     public UUID append(Message m) {
         return write(c -> append(c, m));
     }
@@ -184,6 +235,10 @@ public final class FileStorage implements StorageEngine {
     }
 
     private UUID append(Connection c, Message m) throws SQLException {
+        UUID existing = JdbcDedup.FILE.existing(c, m);
+        if (existing != null) {
+            return existing;
+        }
         UUID id = UUID.randomUUID();
         Long due = m.deliverAt() == null ? null : m.deliverAt().toEpochMilli();
         if (update(
@@ -216,13 +271,17 @@ public final class FileStorage implements StorageEngine {
         if (n == 0) {
             throw new IllegalStateException("No subscription for " + m.topic());
         }
+        JdbcDedup.FILE.remember(c, m, id);
         return id;
     }
 
     public Optional<Delivery> claim(String topic, String group, Duration lease) {
-        if (lease.toMillis() < 1) {
-            throw new IllegalArgumentException("Invalid lease");
-        }
+        return claimBatch(topic, group, lease, 1).stream().findFirst();
+    }
+
+    @Override
+    public List<Delivery> claimBatch(String topic, String group, Duration lease, int limit) {
+        StorageEngine.validateClaim(lease, limit);
         return write(c -> {
             try (PreparedStatement s =
                          c.prepareStatement(
@@ -230,40 +289,14 @@ public final class FileStorage implements StorageEngine {
                                          SELECT q.*,h.headers,h.seq AS original_seq FROM queue q JOIN history h USING(id) WHERE q.topic IN (SELECT topic FROM catalog WHERE policy IN ('FULL','READ')) AND q.topic=? AND grp=? AND available<=? AND dead=0
                                            AND NOT EXISTS (SELECT 1 FROM queue p WHERE p.topic=q.topic AND p.grp=q.grp
                                                AND p.ordering=q.ordering AND p.seq<q.seq AND p.skipped=0)
-                                         ORDER BY available,q.seq LIMIT 1
+                                         ORDER BY available,q.seq LIMIT ?
                                          """)) {
                 s.setString(1, topic);
                 s.setString(2, group);
                 s.setLong(3, System.currentTimeMillis());
-                try (ResultSet r = s.executeQuery()) {
-                    if (!r.next()) {
-                        return Optional.empty();
-                    }
-                    UUID token = UUID.randomUUID();
-                    Message m =
-                            new Message(
-                                    topic,
-                                    r.getString("body"),
-                                    r.getString("ordering"),
-                                    r.getObject("due") == null
-                                            ? null
-                                            : Instant.ofEpochMilli(r.getLong("due")),
-                                    Message.decode(r.getString("headers")));
-                    StorageEngine.Delivery delivery =
-                            new Delivery(
-                                    UUID.fromString(r.getString("id")),
-                                    group,
-                                    token,
-                                    m,
-                                    r.getInt("attempts") + 1,
-                                    r.getLong("original_seq"));
-                    update(
-                            c,
-                            "UPDATE queue SET available=?,lease=?,attempts=attempts+1 WHERE seq=?",
-                            System.currentTimeMillis() + lease.toMillis(),
-                            token.toString(),
-                            r.getLong("seq"));
-                    return Optional.of(delivery);
+                s.setInt(4, limit);
+                try (ResultSet rows = s.executeQuery()) {
+                    return JdbcClaims.FILE.lease(c, rows, topic, group, lease);
                 }
             }
         });
@@ -347,13 +380,12 @@ public final class FileStorage implements StorageEngine {
     }
 
     public boolean redrive(UUID id, String group) {
-        return write(c ->
-                update(
-                        c,
-                        "UPDATE queue SET dead=0,skipped=0,failure_type=NULL,attempts=0,available=0 WHERE id=? AND grp=? AND dead=1",
-                        id.toString(),
-                        group)
-                == 1);
+        return write(c -> update(c, """
+                UPDATE queue SET dead=0,skipped=0,failure_type=NULL,attempts=0,available=0
+                WHERE id=? AND grp=? AND dead=1 AND NOT EXISTS (
+                    SELECT 1 FROM queue busy WHERE busy.topic=queue.topic AND busy.grp=queue.grp
+                        AND busy.ordering=queue.ordering AND busy.lease IS NOT NULL AND busy.available>?)
+                """, id.toString(), group, System.currentTimeMillis()) == 1);
     }
 
     public long pending(String topic, String group, boolean dead) {

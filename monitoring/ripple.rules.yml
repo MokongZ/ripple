@@ -1,0 +1,38 @@
+groups:
+  - name: ripple
+    rules:
+      - alert: RippleDeadLetters
+        expr: ripple_backlog{state="dead"} > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.topic }} / {{ $labels.group }} ({{ $labels.mode }}) 存在未处理死信"
+      - alert: RipplePendingHigh
+        expr: ripple_backlog{state="pending"} > 1000
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.topic }} / {{ $labels.group }} ({{ $labels.mode }}) 未确认消息持续超过 1000 条"
+      - alert: RippleBacklogStale
+        expr: time() - ripple_backlog_last_success_seconds > 120
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} 积压采样未及时更新"
+      - alert: RippleTransactionExhausted
+        expr: ripple_transaction_exhausted > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "事务回查次数已耗尽，请核实业务结果"
+      - alert: RippleTransactionOld
+        expr: ripple_transaction_oldest_seconds > 3600
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "存在等待确认超过一小时的事务"
+      - alert: RippleOperationErrors
+        expr: increase(ripple_events_total{action=~".*_ERROR|LEASE_LOST|CHECK_STALE"}[5m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.topic }} 出现 {{ $labels.action }}"

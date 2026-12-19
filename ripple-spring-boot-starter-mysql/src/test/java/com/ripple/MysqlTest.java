@@ -1,6 +1,8 @@
 package com.ripple;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
 
 import com.ripple.redis.*;
 import com.ripple.tck.*;
@@ -14,6 +16,8 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.UUID;
 import java.util.concurrent.*;
 
 import javax.sql.DataSource;
@@ -34,11 +38,88 @@ class MysqlTest {
     }
 
     @Test
+    void poolWithoutAutoCommit() {
+        context().withPropertyValues("spring.datasource.hikari.auto-commit=false").run(ctx -> {
+            StorageEngine store = ctx.getBean(StorageEngine.class);
+            String topic = "pool-manual";
+            Duration timeout = Duration.ofSeconds(30);
+            store.subscribe(topic, "g");
+            UUID id = store.append(new Message(topic, "payload"));
+            StorageEngine.Delivery first = store.claim(topic, "g", timeout).orElseThrow();
+            assertEquals(id, first.id());
+            assertTrue(store.claim(topic, "g", timeout).isEmpty());
+            Thread.sleep(20);
+            Instant cutoff = Instant.now();
+            TransactionTemplate tx = new TransactionTemplate(
+                    new DataSourceTransactionManager(ctx.getBean(DataSource.class)));
+            tx.executeWithoutResult(status -> {
+                assertTrue(store.beginConsumption(first, "retained"));
+                assertTrue(store.ack(first));
+            });
+            assertEquals(0, store.pending(topic, "g", false));
+            store.purge(cutoff);
+            assertTrue(store.admin().messages(topic, 0, 10).isEmpty());
+            store.append(new Message(topic, "duplicate"));
+            StorageEngine.Delivery duplicate = store.claim(topic, "g", timeout).orElseThrow();
+            tx.executeWithoutResult(status -> {
+                assertFalse(store.beginConsumption(duplicate, "retained"));
+                status.setRollbackOnly();
+            });
+            Thread.sleep(20);
+            store.purge(Instant.now());
+            tx.executeWithoutResult(status -> {
+                assertTrue(store.beginConsumption(duplicate, "retained"));
+                assertTrue(store.ack(duplicate));
+            });
+        });
+    }
+
+    @Test
+    void lostNotificationsDoNotFailCommittedSends() {
+        context().run(ctx -> {
+            MysqlCoordination unavailable = mock(MysqlCoordination.class);
+            when(unavailable.listen(any())).thenThrow(new IllegalStateException("offline"));
+            doThrow(new IllegalStateException("offline")).when(unavailable).signal();
+            MysqlStorage store = new MysqlStorage(ctx.getBean(DataSource.class), unavailable);
+            store.subscribe("lost-wake", "g");
+            try (AutoCloseable ignored = store.listen(() -> fail("Unexpected wake"))) {
+                Message message = new Message("lost-wake", "payload");
+                UUID id = store.append(message);
+                StorageEngine.Delivery delivery =
+                        store.claim("lost-wake", "g", Duration.ofSeconds(5)).orElseThrow();
+                assertEquals(id, delivery.id());
+                assertTrue(store.ack(delivery));
+                assertEquals(0, store.pending("lost-wake", "g", false));
+                verify(unavailable).signal();
+            }
+        });
+    }
+
+    @Test
+    void notifyOnlyOnFirstTransactionCommit() {
+        context().run(ctx -> {
+            MysqlCoordination coordination = mock(MysqlCoordination.class);
+            MysqlStorage store = new MysqlStorage(ctx.getBean(DataSource.class), coordination);
+            store.subscribe("half-wake", "g");
+            RippleTemplate template = new RippleTemplate(store);
+            Message message = new Message("half-wake", "payload");
+            UUID tx = template.prepare(message, Duration.ofMinutes(1));
+            template.rollback(template.prepare(message, Duration.ofMinutes(1)));
+            verifyNoInteractions(coordination);
+            UUID id = template.commit(tx);
+            assertEquals(id, template.commit(tx));
+            verify(coordination, times(1)).signal();
+        });
+    }
+
+    @Test
     void mysql() {
         context()
                 .run(ctx -> {
                     MysqlStorage store = ctx.getBean(MysqlStorage.class);
                     StoreContract.verify(store);
+                    StoreContract.verifyBatchClaims(store, new MysqlStorage(ctx.getBean(DataSource.class)));
+                    TransactionContract.verify(store, new MysqlStorage(ctx.getBean(DataSource.class)));
                     AdminContract.check(store);
                     TransactionTemplate tx =
                             new TransactionTemplate(
@@ -54,12 +135,15 @@ class MysqlTest {
                     StorageEngine.Delivery delivery =
                             store.claim("tx", "g", Duration.ofSeconds(10)).orElseThrow();
                     tx.executeWithoutResult(status -> {
+                        assertTrue(store.beginConsumption(delivery, "order"));
                         assertTrue(store.advanceSequence(delivery, "k", 1));
                         assertTrue(store.ack(delivery));
                         status.setRollbackOnly();
                     });
                     tx.executeWithoutResult(status -> {
                         assertTrue(store.advanceSequence(delivery, "k", 1));
+                        assertTrue(store.beginConsumption(delivery, "order"));
+                        assertFalse(store.beginConsumption(delivery, "order"));
                         assertFalse(store.advanceSequence(delivery, "k", 1));
                         assertThrows(
                                 IllegalStateException.class,

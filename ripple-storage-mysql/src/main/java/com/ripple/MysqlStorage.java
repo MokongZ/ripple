@@ -6,6 +6,7 @@ import java.util.*;
 import javax.sql.DataSource;
 
 public final class MysqlStorage implements StorageEngine {
+    private static final System.Logger LOG = System.getLogger(MysqlStorage.class.getName());
     private static final String ACTIVE = " WHERE id=? AND grp=? AND lease=? AND available>?";
     private final DataSource source;
     private final MysqlCoordination coordination;
@@ -19,7 +20,7 @@ public final class MysqlStorage implements StorageEngine {
         this.coordination = coordination;
     }
 
-    private static int update(Connection c, String sql, Object... args) throws SQLException {
+    static int update(Connection c, String sql, Object... args) throws SQLException {
         try (PreparedStatement s = c.prepareStatement(sql)) {
             for (int i = 0; i < args.length; i++) {
                 s.setObject(i + 1, args[i]);
@@ -29,49 +30,27 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public AutoCloseable listen(Runnable wake) {
-        return coordination == null ? StorageEngine.super.listen(wake) : coordination.listen(wake);
+        if (coordination != null) {
+            try {
+                return coordination.listen(wake);
+            } catch (RuntimeException failure) {
+                LOG.log(System.Logger.Level.WARNING, "Notification listener unavailable, polling", failure);
+            }
+        }
+        return StorageEngine.super.listen(wake);
     }
 
     public boolean usesResource(Object resource) {
         return source == resource;
     }
 
-    private <T> T write(Operation<T> operation) {
-        try (Connection c = source.getConnection()) {
-            boolean local = c.getAutoCommit();
-            if (local) {
-                c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
-                c.setAutoCommit(false);
-            }
-            Savepoint point = local ? null : c.setSavepoint();
-            try {
-                T result = operation.run(c);
-                if (local) {
-                    c.commit();
-                } else {
-                    c.releaseSavepoint(point);
-                }
-                return result;
-            } catch (SQLException | RuntimeException | Error failure) {
-                try {
-                    if (local) {
-                        c.rollback();
-                    } else {
-                        c.rollback(point);
-                    }
-                } catch (SQLException rollback) {
-                    failure.addSuppressed(rollback);
-                }
-                throw failure;
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("MySQL operation failed", e);
-        }
+    private <T> T write(JdbcScope.Work<T> operation) {
+        return JdbcScope.run(source, true, operation);
     }
 
     public boolean advanceSequence(Delivery d, String stream, long sequence) {
         try (Connection c = source.getConnection()) {
-            if (c.getAutoCommit()) {
+            if (!JdbcScope.managed(source, c)) {
                 throw new IllegalStateException("Sequence requires a transaction");
             }
             String topic = d.message().topic();
@@ -133,6 +112,29 @@ public final class MysqlStorage implements StorageEngine {
                         group));
     }
 
+    @Override
+    public boolean beginConsumption(Delivery delivery, String key) {
+        return JdbcDedup.MYSQL.consume(source, delivery, key);
+    }
+
+    public MessageTransactions transactions() {
+        return new JdbcTransactions("ripple_message_tx", false) {
+            <T> T transaction(Work<T> work) {
+                return write(work::run);
+            }
+
+            @Override
+            void signalPublication() {
+                signal();
+            }
+
+            UUID publish(Connection c, Message message) throws SQLException {
+                lockTopic(c, message.topic());
+                return append(c, message);
+            }
+        };
+    }
+
     public UUID append(Message m) {
         return appendBatch(List.of(m)).get(0);
     }
@@ -142,16 +144,7 @@ public final class MysqlStorage implements StorageEngine {
                 write(c -> {
                     for (String topic :
                             messages.stream().map(Message::topic).distinct().sorted().toList()) {
-                        try (PreparedStatement s =
-                                     c.prepareStatement(
-                                             "SELECT topic FROM ripple_catalog WHERE topic=? FOR UPDATE")) {
-                            s.setString(1, topic);
-                            try (ResultSet rows = s.executeQuery()) {
-                                if (!rows.next()) {
-                                    throw new IllegalStateException("Unknown topic");
-                                }
-                            }
-                        }
+                        lockTopic(c, topic);
                     }
                     List<UUID> ids = new ArrayList<>();
                     for (Message m : messages) {
@@ -159,10 +152,21 @@ public final class MysqlStorage implements StorageEngine {
                     }
                     return List.copyOf(ids);
                 });
-        if (coordination != null && !result.isEmpty()) {
-            coordination.signal();
+        if (!result.isEmpty()) {
+            signal();
         }
         return result;
+    }
+
+    private void signal() {
+        if (coordination != null) {
+            try {
+                coordination.signal();
+            } catch (RuntimeException failure) {
+                // A lost hint must not turn a successful database write into a send failure.
+                LOG.log(System.Logger.Level.WARNING, "Notification failed, polling", failure);
+            }
+        }
     }
 
     public boolean cancel(UUID id, String group) {
@@ -186,7 +190,24 @@ public final class MysqlStorage implements StorageEngine {
                 == 1);
     }
 
+    static void lockTopic(Connection c, String topic) throws SQLException {
+        try (PreparedStatement s =
+                     c.prepareStatement(
+                             "SELECT topic FROM ripple_catalog WHERE topic=? FOR UPDATE")) {
+            s.setString(1, topic);
+            try (ResultSet rows = s.executeQuery()) {
+                if (!rows.next()) {
+                    throw new IllegalStateException("Unknown topic");
+                }
+            }
+        }
+    }
+
     private UUID append(Connection c, Message m) throws SQLException {
+        UUID existing = JdbcDedup.MYSQL.existing(c, m);
+        if (existing != null) {
+            return existing;
+        }
         UUID id = UUID.randomUUID();
         Long due = m.deliverAt() == null ? null : m.deliverAt().toEpochMilli();
         if (update(
@@ -219,13 +240,17 @@ public final class MysqlStorage implements StorageEngine {
         if (n == 0) {
             throw new IllegalStateException("No subscription for " + m.topic());
         }
+        JdbcDedup.MYSQL.remember(c, m, id);
         return id;
     }
 
     public Optional<Delivery> claim(String topic, String group, Duration lease) {
-        if (lease.toMillis() < 1) {
-            throw new IllegalArgumentException("Invalid lease");
-        }
+        return claimBatch(topic, group, lease, 1).stream().findFirst();
+    }
+
+    @Override
+    public List<Delivery> claimBatch(String topic, String group, Duration lease, int limit) {
+        StorageEngine.validateClaim(lease, limit);
         return write(c -> {
             // Shared with other consumers, exclusive against an administrative reset.
             try (PreparedStatement rule =
@@ -234,7 +259,7 @@ public final class MysqlStorage implements StorageEngine {
                 rule.setString(1, topic);
                 try (ResultSet rows = rule.executeQuery()) {
                     if (!rows.next()) {
-                        return Optional.empty();
+                        return List.of();
                     }
                 }
             }
@@ -246,40 +271,14 @@ public final class MysqlStorage implements StorageEngine {
                                          WHERE q.topic=? AND grp=? AND available<=? AND dead=0
                                            AND NOT EXISTS (SELECT 1 FROM ripple_queue p WHERE p.topic=q.topic AND p.grp=q.grp
                                                AND p.ordering=q.ordering AND p.seq<q.seq AND p.skipped=0)
-                                         ORDER BY available,q.seq LIMIT 1 FOR UPDATE OF q SKIP LOCKED
+                                         ORDER BY available,q.seq LIMIT ? FOR UPDATE OF q SKIP LOCKED
                                          """)) {
                 s.setString(1, topic);
                 s.setString(2, group);
                 s.setLong(3, System.currentTimeMillis());
-                try (ResultSet r = s.executeQuery()) {
-                    if (!r.next()) {
-                        return Optional.empty();
-                    }
-                    UUID token = UUID.randomUUID();
-                    Message m =
-                            new Message(
-                                    topic,
-                                    r.getString("body"),
-                                    r.getString("ordering"),
-                                    r.getObject("due") == null
-                                            ? null
-                                            : Instant.ofEpochMilli(r.getLong("due")),
-                                    Message.decode(r.getString("headers")));
-                    StorageEngine.Delivery delivery =
-                            new Delivery(
-                                    UUID.fromString(r.getString("id")),
-                                    group,
-                                    token,
-                                    m,
-                                    r.getInt("attempts") + 1,
-                                    r.getLong("original_seq"));
-                    update(
-                            c,
-                            "UPDATE ripple_queue SET available=?,lease=?,attempts=attempts+1 WHERE seq=?",
-                            System.currentTimeMillis() + lease.toMillis(),
-                            token.toString(),
-                            r.getLong("seq"));
-                    return Optional.of(delivery);
+                s.setInt(4, limit);
+                try (ResultSet rows = s.executeQuery()) {
+                    return JdbcClaims.MYSQL.lease(c, rows, topic, group, lease);
                 }
             }
         });
@@ -325,9 +324,6 @@ public final class MysqlStorage implements StorageEngine {
         return change(d, lease, true, false);
     }
 
-    private interface Operation<T> {
-        T run(Connection c) throws SQLException;
-    }
 
     public boolean deadLetter(Delivery d) {
         return change(d, Duration.ZERO, false, true);
@@ -363,13 +359,7 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public boolean redrive(UUID id, String group) {
-        return write(c ->
-                update(
-                        c,
-                        "UPDATE ripple_queue SET dead=0,skipped=0,failure_type=NULL,attempts=0,available=0 WHERE id=? AND grp=? AND dead=1",
-                        id.toString(),
-                        group)
-                == 1);
+        return write(c -> MysqlRedrive.run(c, id, group));
     }
 
     public long pending(String topic, String group, boolean dead) {
@@ -407,6 +397,9 @@ public final class MysqlStorage implements StorageEngine {
                             c,
                             "DELETE FROM ripple_history WHERE created<? AND NOT EXISTS(SELECT 1 FROM ripple_queue WHERE id=ripple_history.id)",
                             before.toEpochMilli());
+            update(c, "DELETE FROM ripple_consumer_dedup WHERE recorded_at<? "
+                    + "AND NOT EXISTS(SELECT 1 FROM ripple_history WHERE id=ripple_consumer_dedup.id)",
+                    before.toEpochMilli());
             update(
                     c,
                     "DELETE FROM ripple_events WHERE stamp<? AND NOT EXISTS(SELECT 1 FROM ripple_history WHERE id=ripple_events.id)",

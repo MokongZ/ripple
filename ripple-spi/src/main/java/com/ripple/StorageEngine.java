@@ -16,6 +16,15 @@ public interface StorageEngine {
 
     UUID append(Message message);
 
+    default MessageTransactions transactions() {
+        throw new UnsupportedOperationException("Message transactions unavailable");
+    }
+
+    /** Reserve the group key in the same transaction as the handler and ACK. */
+    default boolean beginConsumption(Delivery delivery, String key) {
+        throw new UnsupportedOperationException("Transactional deduplication unavailable");
+    }
+
     /** Implementations must commit the entire batch or none of it. */
     default List<UUID> appendBatch(List<Message> messages) {
         throw new UnsupportedOperationException("Atomic batch unavailable");
@@ -31,6 +40,18 @@ public interface StorageEngine {
     }
 
     Optional<Delivery> claim(String topic, String group, Duration lease);
+
+    /** At most limit deliveries. Each lease starts at claim time and must be settled separately. */
+    default List<Delivery> claimBatch(String topic, String group, Duration lease, int limit) {
+        validateClaim(lease, limit);
+        return claim(topic, group, lease).stream().toList();
+    }
+
+    static void validateClaim(Duration lease, int limit) {
+        if (lease.toMillis() < 1 || limit < 1 || limit > 256) {
+            throw new IllegalArgumentException("Positive lease and batch size 1..256 required");
+        }
+    }
 
     boolean ack(Delivery delivery);
 

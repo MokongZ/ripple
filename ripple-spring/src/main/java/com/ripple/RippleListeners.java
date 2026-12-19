@@ -6,6 +6,7 @@ import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.*;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.scheduling.annotation.Async;
@@ -38,6 +39,7 @@ public final class RippleListeners implements SmartLifecycle {
         if (running) {
             return;
         }
+        DeliveryChecks checks = new DeliveryChecks(json, broker);
         ArrayList<Runnable> registrations = new ArrayList<Runnable>();
         HashSet<List<String>> registered = new HashSet<List<String>>();
         AutowireCapableBeanFactory factory = context.getAutowireCapableBeanFactory();
@@ -45,6 +47,17 @@ public final class RippleListeners implements SmartLifecycle {
                 instanceof
                 ConfigurableListableBeanFactory beans)) {
             throw new IllegalStateException("Expected configurable bean factory");
+        }
+        // Resolve only lazy singleton candidates, leaving unrelated lazy beans untouched.
+        for (String name : beans.getBeanDefinitionNames()) {
+            if (beans.containsSingleton(name) || !beans.getBeanDefinition(name).isSingleton()) {
+                continue;
+            }
+            Class<?> type = beans.getType(name, false);
+            if (type != null && Arrays.stream(type.getMethods())
+                    .anyMatch(method -> method.isAnnotationPresent(RippleListener.class))) {
+                beans.getBean(name);
+            }
         }
         for (String name : beans.getSingletonNames()) {
             Object bean = beans.getSingleton(name);
@@ -84,14 +97,18 @@ public final class RippleListeners implements SmartLifecycle {
                     throw new IllegalArgumentException(
                             "Strict sequence requires transactional BLOCK without tag filtering");
                 }
-                TransactionTemplate tx = a.transactional() ? transaction() : null;
-                if (tx != null
-                    && (target.isAnnotationPresent(
-                        Async.class)
-                        || target.getDeclaringClass()
-                                .isAnnotationPresent(
-                                        Async.class))) {
-                    throw new IllegalArgumentException("Transactional listener cannot be async");
+                if (!a.idempotentKey().isEmpty() && (!a.idempotent()
+                        || !a.idempotentKey().matches("#\\w+(\\.\\w+)+"))) {
+                    throw new IllegalArgumentException("Expected idempotent=true and #payload.field");
+                }
+                if (a.idempotent() && a.strictSequence()) {
+                    throw new IllegalArgumentException("Strict sequence already deduplicates deliveries");
+                }
+                TransactionTemplate tx = (a.transactional() || a.idempotent()) ? transaction() : null;
+                if (AnnotatedElementUtils.findMergedAnnotation(target, Async.class) != null
+                        || AnnotatedElementUtils.findMergedAnnotation(
+                                AopUtils.getTargetClass(bean), Async.class) != null) {
+                    throw new IllegalArgumentException("@RippleListener cannot be @Async: " + target);
                 }
                 DeliveryHandler handler =
                         new DeliveryHandler() {
@@ -109,7 +126,7 @@ public final class RippleListeners implements SmartLifecycle {
                                     return;
                                 }
                                 tx.executeWithoutResult(status -> {
-                                    if (!a.strictSequence() || advance(d)) {
+                                    if (!a.strictSequence() || checks.advance(d)) {
                                         invoke(d);
                                     }
                                     if (status.isRollbackOnly() || !broker.storage().ack(d)) {
@@ -122,6 +139,10 @@ public final class RippleListeners implements SmartLifecycle {
                             private void invoke(StorageEngine.Delivery d) {
                                 if (!a.tag().isEmpty()
                                     && !a.tag().equals(d.message().headers().get("tag"))) {
+                                    return;
+                                }
+                                if (a.idempotent() && !broker.storage().beginConsumption(
+                                        d, checks.consumerKey(d, a.idempotentKey()))) {
                                     return;
                                 }
                                 try {
@@ -166,22 +187,6 @@ public final class RippleListeners implements SmartLifecycle {
             broker.stop();
             throw e;
         }
-    }
-
-    private boolean advance(StorageEngine.Delivery d) {
-        Map<String, String> headers = d.message().headers();
-        String stream = headers.get("ripple.stream");
-        long number;
-        try {
-            number = Long.parseLong(headers.get("ripple.sequence"));
-        } catch (NumberFormatException e) {
-            throw new UnprocessableMessageException("Missing sequence");
-        }
-        if (stream == null || stream.isBlank() || number < 1 || d.message().orderKey() != null) {
-            throw new UnprocessableMessageException(
-                    "Invalid stream identity or conflicting order key");
-        }
-        return broker.storage().advanceSequence(d, stream, number);
     }
 
     private TransactionTemplate transaction() {

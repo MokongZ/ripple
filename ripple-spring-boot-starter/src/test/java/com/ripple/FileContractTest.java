@@ -41,6 +41,8 @@ class FileContractTest {
         Path file = dir.resolve("messages.db");
         StorageEngine store = StorageProvider.select("file").open(() -> null, file);
         StoreContract.verify(store);
+        StoreContract.verifyBatchClaims(store, new FileStorage(file));
+        TransactionContract.verify(store, new FileStorage(file));
         AdminContract.check(store);
         store.subscribe("restart", "g");
         UUID id = store.append(new Message("restart", "saved"));
@@ -75,7 +77,7 @@ class FileContractTest {
              Statement s = c.createStatement();
              ResultSet r = s.executeQuery("PRAGMA user_version")) {
             assertTrue(r.next());
-            assertEquals(3, r.getInt(1));
+            assertEquals(7, r.getInt(1));
         }
     }
 

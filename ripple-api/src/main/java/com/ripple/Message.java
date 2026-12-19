@@ -22,6 +22,10 @@ public record Message(
         }
         Objects.requireNonNull(payload);
         headers = Map.copyOf(headers);
+        String key = headers.get("ripple.businessKey");
+        if (key != null && (key.isBlank() || key.length() > 255)) {
+            throw new IllegalArgumentException("Invalid business key");
+        }
     }
 
     public Message(String topic, String payload) {
@@ -59,6 +63,14 @@ public record Message(
         headers.forEach((k, v) ->
                 result.add(URLEncoder.encode(k, UTF_8) + "=" + URLEncoder.encode(v, UTF_8)));
         return result.toString();
+    }
+
+    public Message businessKey(String key) {
+        return header("ripple.businessKey", Objects.requireNonNull(key));
+    }
+
+    public String businessKey() {
+        return headers.get("ripple.businessKey");
     }
 
     public Message ordered(String key) {

@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.*;
 
@@ -16,12 +17,67 @@ public record RippleTemplate(DefaultBroker broker) {
         return broker.storage();
     }
 
+    public UUID prepare(Message message, Duration checkAfter) {
+        broker.validateWrite(message);
+        return storage().transactions().prepare(RippleTrace.inherit(message), checkAfter);
+    }
+
+    public UUID commit(UUID transactionId) {
+        broker.checkWrite();
+        return storage().transactions().resolve(transactionId,
+                MessageTransactions.State.COMMITTED, null).messageId();
+    }
+
+    public void rollback(UUID transactionId) {
+        broker.checkWrite();
+        storage().transactions().resolve(transactionId, MessageTransactions.State.ROLLED_BACK, null);
+    }
+
+    public MessageTransactions.Status transactionStatus(UUID transactionId) {
+        return storage().transactions().status(transactionId);
+    }
+
+    /** Claim one due record, then query the business system outside the claim transaction. */
+    public boolean checkTransaction(TransactionChecker checker, Duration retryAfter) {
+        return checkTransaction(checker, retryAfter, 0);
+    }
+
+    public boolean checkTransaction(TransactionChecker checker, Duration retryAfter, int maxChecks) {
+        broker.checkWrite();
+        MessageTransactions transactions = storage().transactions();
+        Optional<MessageTransactions.Check> next = transactions.claimCheck(checker.topic(), retryAfter, maxChecks);
+        if (next.isEmpty()) {
+            return false;
+        }
+        MessageTransactions.Check check = next.get();
+        long start = System.nanoTime();
+        try {
+            TransactionChecker.Decision decision = Objects.requireNonNull(checker.check(check));
+            String outcome = decision.name();
+            if (decision != TransactionChecker.Decision.UNKNOWN) {
+                broker.checkWrite();
+                MessageTransactions.State expected = decision == TransactionChecker.Decision.COMMIT
+                        ? MessageTransactions.State.COMMITTED : MessageTransactions.State.ROLLED_BACK;
+                MessageTransactions.Status status = transactions.resolve(check.transactionId(), expected, check);
+                if (status.checks() != check.attempt() || status.state() != expected) {
+                    outcome = "STALE";
+                }
+            }
+            broker.reportCheck(check, outcome, start, null);
+            return true;
+        } catch (RuntimeException error) {
+            broker.reportCheck(check, "ERROR", start, error);
+            throw error;
+        }
+    }
+
     public UUID send(Message message) {
         return broker.send(message);
     }
 
     public CompletableFuture<UUID> sendAsync(Message message, Executor executor) {
-        return CompletableFuture.supplyAsync(() -> send(message), executor);
+        Message snapshot = RippleTrace.inherit(message);
+        return CompletableFuture.supplyAsync(() -> send(snapshot), executor);
     }
 
     public List<UUID> sendBatch(List<Message> messages) {
@@ -29,7 +85,7 @@ public record RippleTemplate(DefaultBroker broker) {
     }
 
     public CompletableFuture<List<UUID>> sendBatchAsync(List<Message> messages, Executor executor) {
-        List<Message> snapshot = List.copyOf(messages);
+        List<Message> snapshot = messages.stream().map(RippleTrace::inherit).toList();
         return CompletableFuture.supplyAsync(() -> sendBatch(snapshot), executor);
     }
 

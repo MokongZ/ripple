@@ -13,8 +13,10 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.jdbc.*;
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.event.SimpleApplicationEventMulticaster;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -39,6 +41,81 @@ class PostgresTest {
                             "spring.datasource.username=ripple",
                             "spring.datasource.password=" + System.getenv("RIPPLE_TEST_PASS"));
     final Duration lease = Duration.ofSeconds(10);
+
+    @Test
+    void redriveDoesNotBlockOtherSubscriptions() {
+        runner.run(ctx -> {
+            StorageEngine store = ctx.getBean(StorageEngine.class);
+            TransactionTemplate tx = new TransactionTemplate(ctx.getBean(PlatformTransactionManager.class));
+            store.subscribe("locked", "a");
+            store.subscribe("locked", "b");
+            UUID id = store.append(new Message("locked", "payload"));
+            assertTrue(store.deadLetter(store.claim("locked", "a", lease).orElseThrow()));
+            tx.executeWithoutResult(status -> {
+                assertTrue(store.redrive(id, "a"));
+                CompletableFuture<Boolean> other = CompletableFuture.supplyAsync(() ->
+                        store.claim("locked", "b", lease).isPresent());
+                assertTrue(other.orTimeout(3, TimeUnit.SECONDS).join());
+            });
+        });
+    }
+
+    @Test
+    void preparingLocksTopicUntilDecisionIsVisible() {
+        runner.run(ctx -> {
+            StorageEngine store = ctx.getBean(StorageEngine.class);
+            TransactionTemplate tx = new TransactionTemplate(ctx.getBean(PlatformTransactionManager.class));
+            String topic = "delete-race";
+            store.admin().createTopic(topic);
+            CompletableFuture<Boolean> deleted = new CompletableFuture<>();
+            UUID id = tx.execute(status -> {
+                UUID pending = store.transactions().prepare(new Message(topic, "held"), lease);
+                deleted.completeAsync(() -> store.admin().deleteTopic(topic));
+                assertThrows(TimeoutException.class, () -> deleted.get(200, TimeUnit.MILLISECONDS));
+                return pending;
+            });
+            assertFalse(deleted.get(5, TimeUnit.SECONDS));
+            store.transactions().resolve(id, MessageTransactions.State.ROLLED_BACK, null);
+            assertTrue(store.admin().deleteTopic(topic));
+        });
+    }
+
+    @Test
+    void poolWithoutAutoCommit() {
+        runner.withPropertyValues("spring.datasource.hikari.auto-commit=false").run(ctx -> {
+            StorageEngine store = ctx.getBean(StorageEngine.class);
+            String topic = "pool-manual";
+            Duration timeout = Duration.ofSeconds(30);
+            store.subscribe(topic, "g");
+            UUID id = store.append(new Message(topic, "payload"));
+            StorageEngine.Delivery first = store.claim(topic, "g", timeout).orElseThrow();
+            assertEquals(id, first.id());
+            assertTrue(store.claim(topic, "g", timeout).isEmpty());
+            Thread.sleep(20);
+            Instant cutoff = Instant.now();
+            TransactionTemplate tx = new TransactionTemplate(
+                    new DataSourceTransactionManager(ctx.getBean(DataSource.class)));
+            tx.executeWithoutResult(status -> {
+                assertTrue(store.beginConsumption(first, "retained"));
+                assertTrue(store.ack(first));
+            });
+            assertEquals(0, store.pending(topic, "g", false));
+            store.purge(cutoff);
+            assertTrue(store.admin().messages(topic, 0, 10).isEmpty());
+            store.append(new Message(topic, "duplicate"));
+            StorageEngine.Delivery duplicate = store.claim(topic, "g", timeout).orElseThrow();
+            tx.executeWithoutResult(status -> {
+                assertFalse(store.beginConsumption(duplicate, "retained"));
+                status.setRollbackOnly();
+            });
+            Thread.sleep(20);
+            store.purge(Instant.now());
+            tx.executeWithoutResult(status -> {
+                assertTrue(store.beginConsumption(duplicate, "retained"));
+                assertTrue(store.ack(duplicate));
+            });
+        });
+    }
 
     @Test
     void fifo() {
@@ -112,7 +189,11 @@ class PostgresTest {
 
     @Test
     void springOutbox() {
-        runner.run(c -> {
+        runner.withBean("applicationEventMulticaster", SimpleApplicationEventMulticaster.class, () -> {
+            SimpleApplicationEventMulticaster events = new SimpleApplicationEventMulticaster();
+            events.setTaskExecutor(new ConcurrentLinkedQueue<Runnable>()::add);
+            return events;
+        }).run(c -> {
             StorageEngine s = c.getBean(StorageEngine.class);
             s.subscribe("d", "g");
             TransactionTemplate tx =
@@ -160,6 +241,8 @@ class PostgresTest {
         runner.run(c -> {
             StorageEngine s = c.getBean(StorageEngine.class);
             StoreContract.verify(s);
+            StoreContract.verifyBatchClaims(s, new PostgresStorage(c.getBean(DataSource.class)));
+            TransactionContract.verify(s, new PostgresStorage(c.getBean(DataSource.class)));
             assertTrue(s.purge(Instant.now()) >= 240);
             assertEquals(1, s.pending("contract", "b", false));
         });
@@ -210,6 +293,8 @@ class PostgresTest {
     void crashedConsumerRedelivery() {
         runner.run(c -> {
             StorageEngine s = c.getBean(StorageEngine.class);
+            JdbcTemplate db = new JdbcTemplate(c.getBean(DataSource.class));
+            db.execute("CREATE TABLE crash_effect (id uuid primary key)");
             s.subscribe("crash", "g");
             UUID id = s.append(new Message("crash", "recover"));
             Process process =
@@ -220,13 +305,26 @@ class PostgresTest {
                             CrashConsumer.class.getName())
                             .inheritIO()
                             .start();
-            assertTrue(process.waitFor(15, TimeUnit.SECONDS));
-            assertEquals(47, process.exitValue());
-            Thread.sleep(800);
-            StorageEngine.Delivery d = s.claim("crash", "g", lease).orElseThrow();
+            try {
+                assertTrue(process.waitFor(15, TimeUnit.SECONDS));
+                assertEquals(47, process.exitValue());
+            } finally {
+                process.destroyForcibly();
+            }
+            assertEquals(0, db.queryForObject("SELECT count(*) FROM crash_effect", Integer.class));
+            Optional<StorageEngine.Delivery> claim = Awaitility.await().until(
+                    () -> s.claim("crash", "g", lease), Optional::isPresent);
+            StorageEngine.Delivery d = claim.orElseThrow();
             assertEquals(id, d.id());
             assertEquals(2, d.attempt());
-            assertTrue(s.ack(d));
+            TransactionTemplate tx = new TransactionTemplate(c.getBean(PlatformTransactionManager.class));
+            tx.executeWithoutResult(status -> {
+                assertTrue(s.beginConsumption(d, "crash-key"));
+                db.update("INSERT INTO crash_effect VALUES (?)", d.id());
+                assertTrue(s.ack(d));
+            });
+            assertEquals(List.of(id), db.queryForList("SELECT id FROM crash_effect", UUID.class));
+            assertEquals(0, s.pending("crash", "g", false));
         });
     }
 
@@ -413,6 +511,115 @@ class PostgresTest {
             tx.executeWithoutResult(status -> template.sendBatch(batch));
             assertEquals(2, store.pending("tx-batch", "g", false));
         });
+    }
+
+    static class DedupConsumer {
+        final List<String> received = new CopyOnWriteArrayList<>();
+
+        @RippleListener(topic = "dedup-listener", group = "orders", concurrency = 2,
+                idempotent = true, idempotentKey = "#order.orderId", maxRetries = 0)
+        public void consume(String body) {
+            if (body.contains("fail")) {
+                throw new IllegalStateException("rollback");
+            }
+            received.add(body);
+        }
+    }
+
+    @Test
+    void dedupAfterRollback() {
+        runner.withBean(DedupConsumer.class).run(ctx -> {
+            StorageEngine store = ctx.getBean(StorageEngine.class);
+            String topic = "dedup-listener";
+            store.append(new Message(topic, "{\"orderId\":1,\"fail\":true}"));
+            Awaitility.await().until(() -> store.pending(topic, "orders", true) == 1);
+            Message success = new Message(topic, "{\"orderId\":1}");
+            store.appendBatch(List.of(success, success, success));
+            Awaitility.await().until(() -> store.pending(topic, "orders", false) == 0);
+            assertEquals(List.of(success.payload()), ctx.getBean(DedupConsumer.class).received);
+            assertEquals(1, store.pending(topic, "orders", true));
+        });
+    }
+
+    static class AckRetryConsumer {
+        final JdbcTemplate db;
+
+        AckRetryConsumer(DataSource source) {
+            db = new JdbcTemplate(source);
+            db.execute("CREATE TABLE ack_retry_effect (id uuid PRIMARY KEY, attempt int)");
+        }
+
+        @RippleListener(topic = "ack-retry", group = "tx", idempotent = true,
+                maxRetries = 1, retryMillis = 10)
+        public void consume(StorageEngine.Delivery delivery) {
+            db.update("INSERT INTO ack_retry_effect VALUES (?, ?)", delivery.id(), delivery.attempt());
+            if (delivery.attempt() == 1) {
+                db.update("UPDATE ripple.delivery SET lease=NULL WHERE id=?", delivery.id());
+            }
+        }
+    }
+
+    @Test
+    void rejectedAckRollsBackDedupAndBusinessWriteBeforeRetry() {
+        runner.withBean(AckRetryConsumer.class).run(ctx -> {
+            StorageEngine store = ctx.getBean(StorageEngine.class);
+            UUID id = store.append(new Message("ack-retry", "retry"));
+            Awaitility.await().until(() -> store.pending("ack-retry", "tx", false) == 0);
+            assertEquals(0, store.pending("ack-retry", "tx", true));
+            JdbcTemplate db = ctx.getBean(AckRetryConsumer.class).db;
+            assertEquals(List.of(2), db.queryForList(
+                    "SELECT attempt FROM ack_retry_effect WHERE id=?", Integer.class, id));
+        });
+    }
+
+    @Test
+    void commitJoinsBusinessTransaction() {
+        runner.run(ctx -> {
+            RippleTemplate template = ctx.getBean(RippleTemplate.class);
+            template.storage().subscribe("half-tx", "g");
+            UUID tx = template.prepare(new Message("half-tx", "ok"), Duration.ofMinutes(1));
+            TransactionTemplate business = new TransactionTemplate(ctx.getBean(PlatformTransactionManager.class));
+            business.executeWithoutResult(status -> {
+                template.commit(tx);
+                assertEquals(1, template.storage().pending("half-tx", "g", false));
+                status.setRollbackOnly();
+            });
+            assertEquals(0, template.storage().pending("half-tx", "g", false));
+            assertEquals(MessageTransactions.State.PREPARED, template.transactionStatus(tx).state());
+            business.executeWithoutResult(status -> template.commit(tx));
+            assertEquals(1, template.storage().pending("half-tx", "g", false));
+        });
+    }
+
+    @Test
+    void recoverPreparedAfterRestart() {
+        UUID[] prepared = new UUID[1];
+        runner.run(ctx -> {
+            RippleTemplate template = ctx.getBean(RippleTemplate.class);
+            template.storage().subscribe("half-recover", "g");
+            prepared[0] = template.prepare(new Message("half-recover", "recover"), Duration.ofMillis(5));
+        });
+        runner.withPropertyValues("ripple.transaction.poll-millis=20", "ripple.transaction.retry-millis=50")
+                .withBean(TransactionChecker.class, () -> new TransactionChecker() {
+                    public String topic() {
+                        return "half-recover";
+                    }
+
+                    public Decision check(MessageTransactions.Check check) {
+                        return switch (check.attempt()) {
+                            case 1 -> throw new IllegalStateException("Temporary outage");
+                            case 2 -> Decision.UNKNOWN;
+                            default -> Decision.COMMIT;
+                        };
+                    }
+                }).run(ctx -> {
+                    RippleTemplate template = ctx.getBean(RippleTemplate.class);
+                    Awaitility.await().until(() -> template.storage().pending("half-recover", "g", false) == 1);
+                    MessageTransactions.Status status = template.transactionStatus(prepared[0]);
+                    assertEquals(MessageTransactions.State.COMMITTED, status.state());
+                    assertEquals(3, status.checks());
+                    assertEquals(status.messageId(), template.commit(prepared[0]));
+                });
     }
 
     static class TxConsumer {

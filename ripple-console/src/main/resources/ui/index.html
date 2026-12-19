@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RippleMQ · 管理控制台</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar"><b><span class="mark">◎</span> RippleMQ</b><span class="divider">管理控制台</span><span class="spacer"></span><span id="mode">本机连接</span><button id="exit" hidden>退出</button></div></header>
+<main class="wrap">
+<p id="notice" role="alert" hidden></p>
+<form id="login" class="panel">
+<small>RIPPLE CONSOLE</small><h1>连接消息存储</h1>
+<p>使用启动控制台时设置的访问令牌。令牌只保留在当前页面内存中。</p>
+<label for="token">访问令牌</label>
+<input type="password" id="token" autocomplete="off" required minlength="24" autofocus>
+<button class="primary">连接</button>
+</form>
+<section id="dashboard" hidden>
+<div class="bar"><h1>运行概览</h1><span class="spacer"></span><span id="time"></span><button id="refresh">刷新数据</button></div>
+<div class="stats">
+<article>主题数<strong id="total"></strong></article>
+<article>历史消息<strong id="history"></strong></article>
+<article>活跃实例 · 60 秒内<strong id="online"></strong></article>
+</div>
+<div class="bar tools"><label>当前主题 <select id="topic"></select></label><span id="policy"></span><span class="spacer"></span>
+<form id="lookup"><input id="uuid" placeholder="输入消息 UUID" aria-label="消息 UUID" required><button>查轨迹</button></form></div>
+<section class="panel"><div class="bar"><h2>消费组</h2><span class="spacer"></span><span>点击死信数量查看详情</span></div><div id="groups"></div></section>
+<section id="deadPanel" class="panel" hidden><div class="bar"><h2 id="deadTitle"></h2><span class="spacer"></span><button id="hideDead">关闭</button></div><div id="dead"></div></section>
+<section class="panel"><div class="bar"><h2>消息历史</h2><span class="spacer"></span><button id="prev">上一页</button><button id="next">下一页</button></div><div id="messages"></div></section>
+<section class="panel"><div class="bar"><h2>待确认事务 · 全部主题</h2><span class="spacer"></span><button id="inspect">查询前 100 条</button></div><div id="transactions"></div></section>
+<section class="panel"><h2>活跃实例</h2><div id="clients"></div></section>
+</section>
+<dialog id="detail"><div class="bar"><h2>投递轨迹</h2><span class="spacer"></span><button id="close">关闭</button></div><p id="identity"></p><div id="trace"></div></dialog>
+</main></body></html>

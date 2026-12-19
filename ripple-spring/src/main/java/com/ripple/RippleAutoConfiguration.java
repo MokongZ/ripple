@@ -7,6 +7,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationListener;
+import org.springframework.context.PayloadApplicationEvent;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.core.env.Environment;
@@ -59,7 +61,8 @@ public class RippleAutoConfiguration {
                         env.getProperty("ripple.retention-seconds", Long.class, 0L),
                         env.getProperty(
                                 "ripple.rule", RippleAdmin.Rule.class, RippleAdmin.Rule.FULL),
-                        timing(env));
+                        timing(env),
+                        env.getProperty("ripple.max-in-flight", Integer.class, 0));
         observers.orderedStream().forEach(broker::observe);
         return broker;
     }
@@ -94,6 +97,15 @@ public class RippleAutoConfiguration {
     }
 
     @Bean
+    TransactionRecovery rippleTransactionRecovery(RippleTemplate template,
+            ObjectProvider<TransactionChecker> checkers, Environment env) {
+        return new TransactionRecovery(template, checkers.orderedStream().toList(),
+                env.getProperty("ripple.transaction.poll-millis", Long.class, 1000L),
+                env.getProperty("ripple.transaction.retry-millis", Long.class, 30000L),
+                env.getProperty("ripple.transaction.max-checks", Integer.class, 0));
+    }
+
+    @Bean
     RippleJson rippleJson(ObjectProvider<ObjectMapper> mapper) {
         return new RippleJson(
                 mapper.getIfAvailable(() -> new ObjectMapper().findAndRegisterModules()));
@@ -103,6 +115,23 @@ public class RippleAutoConfiguration {
     RippleListeners rippleListeners(
             ApplicationContext context, DefaultBroker broker, RippleJson json) {
         return new RippleListeners(context, broker, json);
+    }
+
+    // Outbox writes must stay on the transaction thread even with an async multicaster.
+    @Bean
+    ApplicationListener<PayloadApplicationEvent<RippleEventBridge.Outbox>> rippleOutboxListener(
+            RippleEventBridge bridge) {
+        return new ApplicationListener<PayloadApplicationEvent<RippleEventBridge.Outbox>>() {
+            @Override
+            public boolean supportsAsyncExecution() {
+                return false;
+            }
+
+            @Override
+            public void onApplicationEvent(PayloadApplicationEvent<RippleEventBridge.Outbox> event) {
+                bridge.onOutbox(event.getPayload());
+            }
+        };
     }
 
     @Bean

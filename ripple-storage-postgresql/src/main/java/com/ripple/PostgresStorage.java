@@ -26,12 +26,12 @@ public final class PostgresStorage implements StorageEngine {
                               SELECT 1 FROM ripple.message p JOIN ripple.delivery x USING(id)
                               WHERE p.topic=m.topic AND p.ordering=m.ordering AND p.seq<m.seq AND x.grp=d.grp AND NOT x.skipped
                           )
-                        ORDER BY d.available,m.seq LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+                        ORDER BY d.available,m.seq LIMIT ? FOR UPDATE OF d SKIP LOCKED
                     )
-                    UPDATE ripple.delivery d SET lease=?, attempts=attempts+1,
+                    UPDATE ripple.delivery d SET lease=gen_random_uuid(), attempts=attempts+1,
                         available=clock_timestamp()+? * interval '1 millisecond'
                     FROM head h WHERE d.id=h.id AND d.grp=?
-                    RETURNING d.id,h.body,h.ordering,h.deliver_at,d.attempts,h.headers,h.seq
+                    RETURNING d.id,h.body,h.ordering,h.deliver_at,d.attempts,h.headers,h.seq,d.lease
                     """;
     private static final String ACTIVE =
             " WHERE id=? AND grp=? AND lease=? AND available>clock_timestamp()";
@@ -43,7 +43,7 @@ public final class PostgresStorage implements StorageEngine {
 
     public boolean advanceSequence(Delivery d, String stream, long sequence) {
         try (Connection c = source.getConnection()) {
-            if (c.getAutoCommit()) {
+            if (!JdbcScope.managed(source, c)) {
                 throw new IllegalStateException("Sequence requires a transaction");
             }
             String topic = d.message().topic();
@@ -97,14 +97,16 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     private <T> T execute(String sql, Action<T> action, Object... args) {
-        try (Connection c = source.getConnection();
-             PreparedStatement s = c.prepareStatement(sql)) {
+        return transaction(c -> execute(c, sql, action, args));
+    }
+
+    private <T> T execute(Connection c, String sql, Action<T> action, Object... args)
+            throws SQLException {
+        try (PreparedStatement s = c.prepareStatement(sql)) {
             for (int i = 0; i < args.length; i++) {
                 s.setObject(i + 1, args[i]);
             }
             return action.run(s);
-        } catch (SQLException e) {
-            throw new IllegalStateException("RippleMQ storage operation failed", e);
         }
     }
 
@@ -120,7 +122,27 @@ public final class PostgresStorage implements StorageEngine {
                 group);
     }
 
+    @Override
+    public boolean beginConsumption(Delivery delivery, String key) {
+        return JdbcDedup.POSTGRES.consume(source, delivery, key);
+    }
+
+    public MessageTransactions transactions() {
+        return new JdbcTransactions("ripple.message_tx", false) {
+            <T> T transaction(Work<T> work) {
+                return PostgresStorage.this.transaction(work::run);
+            }
+
+            UUID publish(Connection c, Message message) throws SQLException {
+                return appendBatch(c, List.of(message)).get(0);
+            }
+        };
+    }
+
     public UUID append(Message m) {
+        if (m.businessKey() != null) {
+            return appendBatch(List.of(m)).get(0);
+        }
         UUID id = UUID.randomUUID();
         execute(PUBLISH, PreparedStatement::execute, values(id, m));
         return id;
@@ -140,21 +162,46 @@ public final class PostgresStorage implements StorageEngine {
 
     public List<UUID> appendBatch(List<Message> messages) {
         List<Message> batch = List.copyOf(messages);
-        return transaction(c -> {
-            ArrayList<UUID> ids = new ArrayList<UUID>();
-            try (PreparedStatement s = c.prepareStatement(PUBLISH)) {
-                for (Message m : batch) {
-                    UUID id = UUID.randomUUID();
-                    Object[] args = values(id, m);
-                    for (int i = 0; i < args.length; i++) {
-                        s.setObject(i + 1, args[i]);
-                    }
-                    s.execute();
-                    ids.add(id);
+        return transaction(c -> appendBatch(c, batch));
+    }
+
+    private List<UUID> appendBatch(Connection c, List<Message> batch) throws SQLException {
+        ArrayList<UUID> ids = new ArrayList<UUID>();
+        try (PreparedStatement s = c.prepareStatement(PUBLISH)) {
+            int pending = 0;
+            for (Message m : batch) {
+                // Flush before resolving a business key to preserve publication order.
+                if (m.businessKey() != null && pending > 0) {
+                    s.executeBatch();
+                    pending = 0;
                 }
+                UUID existing = JdbcDedup.POSTGRES.existing(c, m);
+                if (existing != null) {
+                    ids.add(existing);
+                    continue;
+                }
+                UUID id = UUID.randomUUID();
+                Object[] args = values(id, m);
+                for (int i = 0; i < args.length; i++) {
+                    s.setObject(i + 1, args[i]);
+                }
+                if (m.businessKey() != null) {
+                    s.execute();
+                    JdbcDedup.POSTGRES.remember(c, m, id);
+                } else {
+                    s.addBatch();
+                    if (++pending == 128) {
+                        s.executeBatch();
+                        pending = 0;
+                    }
+                }
+                ids.add(id);
             }
-            return List.copyOf(ids);
-        });
+            if (pending > 0) {
+                s.executeBatch();
+            }
+        }
+        return List.copyOf(ids);
     }
 
     public boolean cancel(UUID id, String group) {
@@ -177,40 +224,38 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     public Optional<Delivery> claim(String topic, String group, Duration lease) {
-        if (lease.toMillis() < 1) {
-            throw new IllegalArgumentException("Lease below 1 ms");
-        }
-        UUID token = UUID.randomUUID();
-        return execute(
-                CLAIM,
-                s -> {
-                    try (ResultSet r = s.executeQuery()) {
-                        if (!r.next()) {
-                            return Optional.empty();
+        return claimBatch(topic, group, lease, 1).stream().findFirst();
+    }
+
+    @Override
+    public List<Delivery> claimBatch(String topic, String group, Duration lease, int limit) {
+        StorageEngine.validateClaim(lease, limit);
+        return transaction(c -> {
+            // Acquire the shared subscription lock before taking the claim statement snapshot.
+            if (!execute(c, "SELECT 1 FROM ripple.subscription WHERE topic=? AND grp=? FOR SHARE",
+                    s -> {
+                        try (ResultSet rows = s.executeQuery()) {
+                            return rows.next();
                         }
-                        Timestamp due = r.getTimestamp(4);
-                        Message message =
-                                new Message(
-                                        topic,
-                                        r.getString(2),
-                                        r.getString(3),
-                                        due == null ? null : due.toInstant(),
-                                        Message.decode(r.getString(6)));
-                        return Optional.of(
-                                new Delivery(
-                                        r.getObject(1, UUID.class),
-                                        group,
-                                        token,
-                                        message,
-                                        r.getInt(5),
-                                        r.getLong(7)));
-                    }
-                },
-                topic,
-                group,
-                token,
-                lease.toMillis(),
-                group);
+                    }, topic, group)) {
+                return List.of();
+            }
+            return execute(c, CLAIM,
+                    s -> {
+                        List<Delivery> result = new ArrayList<>();
+                        try (ResultSet rows = s.executeQuery()) {
+                            while (rows.next()) {
+                                Timestamp due = rows.getTimestamp(4);
+                                Message message = new Message(topic, rows.getString(2), rows.getString(3),
+                                        due == null ? null : due.toInstant(), Message.decode(rows.getString(6)));
+                                result.add(new Delivery(rows.getObject(1, UUID.class), group,
+                                        rows.getObject(8, UUID.class), message, rows.getInt(5), rows.getLong(7)));
+                            }
+                        }
+                        return List.copyOf(result);
+                    },
+                    topic, group, limit, lease.toMillis(), group);
+        });
     }
 
     public boolean ack(Delivery d) {
@@ -292,12 +337,7 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     public boolean redrive(UUID id, String group) {
-        return execute(
-                "UPDATE ripple.delivery SET dead=false,skipped=false,failure_type=NULL,attempts=0,available=now() WHERE dead AND id=? AND grp=?",
-                PreparedStatement::executeUpdate,
-                id,
-                group)
-               == 1;
+        return transaction(c -> PostgresRedrive.run(c, id, group));
     }
 
     public long pending(String topic, String group, boolean dead) {
@@ -320,6 +360,10 @@ public final class PostgresStorage implements StorageEngine {
                 WITH removed AS (
                     DELETE FROM ripple.message m WHERE created_at<?
                     AND NOT EXISTS (SELECT FROM ripple.delivery d WHERE d.id=m.id) RETURNING id
+                ), expired AS (
+                    DELETE FROM ripple.consumer_dedup k WHERE recorded_at<?
+                    AND (k.id IN (SELECT id FROM removed)
+                        OR NOT EXISTS (SELECT FROM ripple.message m WHERE m.id=k.id))
                 ), traces AS (
                     DELETE FROM ripple.events WHERE id IN (SELECT id::text FROM removed)
                 ) SELECT count(*) FROM removed
@@ -330,7 +374,7 @@ public final class PostgresStorage implements StorageEngine {
                         return r.getInt(1);
                     }
                 },
-                Timestamp.from(before));
+                Timestamp.from(before), before.toEpochMilli());
     }
 
     // Dedicated connection, optional. Polling continues if notifications are unavailable.
@@ -342,6 +386,9 @@ public final class PostgresStorage implements StorageEngine {
                                 try (Connection c = source.getConnection();
                                      Statement s = c.createStatement()) {
                                     PGConnection pg = c.unwrap(PGConnection.class);
+                                    if (!c.getAutoCommit()) {
+                                        c.setAutoCommit(true);
+                                    }
                                     s.execute("LISTEN ripple_ready");
                                     try {
                                         while (!Thread.currentThread().isInterrupted()) {
@@ -408,38 +455,11 @@ public final class PostgresStorage implements StorageEngine {
         };
     }
 
-    private <T> T transaction(Transaction<T> work) {
-        try (Connection c = source.getConnection()) {
-            boolean own = c.getAutoCommit();
-            if (own) {
-                c.setAutoCommit(false);
-            }
-            try {
-                T result = work.run(c);
-                if (own) {
-                    c.commit();
-                }
-                return result;
-            } catch (SQLException | RuntimeException | Error e) {
-                if (own) {
-                    c.rollback();
-                }
-                throw e;
-            } finally {
-                if (own) {
-                    c.setAutoCommit(true);
-                }
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException(e);
-        }
+    private <T> T transaction(JdbcScope.Work<T> work) {
+        return JdbcScope.run(source, false, work);
     }
 
     private interface Action<T> {
         T run(PreparedStatement statement) throws SQLException;
-    }
-
-    private interface Transaction<T> {
-        T run(Connection c) throws SQLException;
     }
 }

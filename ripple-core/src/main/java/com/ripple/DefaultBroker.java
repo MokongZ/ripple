@@ -20,20 +20,9 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     private final boolean notifications;
     private final long retention;
     private final BrokerTiming timing;
+    private final Semaphore capacity;
     private final Map<UUID, Subscription> clients = new ConcurrentHashMap<>();
-    private final List<RippleObserver> observers = new CopyOnWriteArrayList<>();
-    private final RippleObserver events =
-            event -> {
-                for (RippleObserver observer : observers) {
-                    try {
-                        observer.onEvent(event);
-                    } catch (RuntimeException failure) {
-                        LOG.log(
-                                System.Logger.Level.WARNING,
-                                "Observer failed: " + failure.getClass().getName());
-                    }
-                }
-            };
+    private final BrokerObservers events = new BrokerObservers();
     private ScheduledThreadPoolExecutor timers;
     private ScheduledExecutorService maintenance;
     private AutoCloseable listener;
@@ -77,6 +66,22 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
             long retention,
             RippleAdmin.Rule rule,
             BrokerTiming timing) {
+        this(storage, instance, maxBytes, notifications, retention, rule, timing, 0);
+    }
+
+    public DefaultBroker(
+            StorageEngine storage,
+            String instance,
+            int maxBytes,
+            boolean notifications,
+            long retention,
+            RippleAdmin.Rule rule,
+            BrokerTiming timing,
+            int maxInFlight) {
+        if (maxInFlight < 0) {
+            throw new IllegalArgumentException("Negative maxInFlight");
+        }
+        capacity = maxInFlight == 0 ? null : new Semaphore(maxInFlight, true);
         this.rule = Objects.requireNonNull(rule);
         this.storage = Objects.requireNonNull(storage);
         this.instance = Objects.requireNonNull(instance);
@@ -90,8 +95,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     }
 
     public AutoCloseable observe(RippleObserver observer) {
-        observers.add(Objects.requireNonNull(observer));
-        return () -> observers.remove(observer);
+        return events.register(observer);
     }
 
     public StorageEngine storage() {
@@ -105,6 +109,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     public UUID send(Message message) {
         long start = System.nanoTime();
         try {
+            message = RippleTrace.inherit(message);
             validateWrite(message);
             UUID id = storage.append(message);
             events.emit("APPEND", message, "", id, 0, start, null);
@@ -118,7 +123,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     }
 
     public List<UUID> sendBatch(List<Message> input) {
-        List<Message> batch = List.copyOf(input);
+        List<Message> batch = input.stream().map(RippleTrace::inherit).toList();
         if (batch.isEmpty()) {
             throw new IllegalArgumentException("Empty batch");
         }
@@ -138,7 +143,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         }
     }
 
-    private void validateWrite(Message message) {
+    void validateWrite(Message message) {
         checkWrite();
         if (message.payload().getBytes(StandardCharsets.UTF_8).length > maxBytes) {
             throw new IllegalArgumentException("Payload exceeds " + maxBytes + " bytes");
@@ -152,6 +157,17 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
         if (closed) {
             throw new IllegalStateException("Broker closed");
         }
+    }
+
+    public Set<String> subscribedTopics() {
+        Set<String> topics = new HashSet<>();
+        clients.values().forEach(client -> topics.add(client.worker.topic()));
+        return Set.copyOf(topics);
+    }
+
+    void reportCheck(MessageTransactions.Check check, String outcome, long start, Throwable error) {
+        events.emit("CHECK_" + outcome, check.message(), "", check.transactionId(),
+                check.attempt(), start, error);
     }
 
     public Set<String> getSubGroups() {
@@ -306,7 +322,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
 
         private void launch() {
             for (Semaphore signal : signals) {
-                pool.execute(() -> worker.run(signal, () -> running, timing.idlePoll()));
+                pool.execute(() -> worker.run(signal, () -> running, timing.idlePoll(), capacity));
             }
         }
 

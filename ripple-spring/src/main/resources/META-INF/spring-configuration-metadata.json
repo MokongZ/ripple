@@ -1,6 +1,42 @@
 {
   "properties": [
     {
+      "name": "ripple.metrics.backlog-enabled",
+      "type": "java.lang.Boolean",
+      "description": "在有 MeterRegistry 时定时采集本机订阅主题下的各组积压与死信。",
+      "defaultValue": false
+    },
+    {
+      "name": "ripple.metrics.interval-millis",
+      "type": "java.lang.Long",
+      "description": "积压采样间隔（毫秒）。",
+      "defaultValue": 15000
+    },
+    {
+      "name": "ripple.transaction.max-checks",
+      "type": "java.lang.Integer",
+      "description": "每轮自动回查次数上限，0 表示不限制。",
+      "defaultValue": 0
+    },
+    {
+      "name": "ripple.transaction.poll-millis",
+      "type": "java.lang.Long",
+      "description": "事务消息回查扫描间隔（毫秒）。",
+      "defaultValue": 1000
+    },
+    {
+      "name": "ripple.transaction.retry-millis",
+      "type": "java.lang.Long",
+      "description": "认领回查后再次允许回查的间隔（毫秒）。",
+      "defaultValue": 30000
+    },
+    {
+      "name": "ripple.max-in-flight",
+      "type": "java.lang.Integer",
+      "description": "单个 Broker 内所有自动订阅共享的并发处理上限，0 表示仅按各订阅线程数限制。",
+      "defaultValue": 0
+    },
+    {
       "name": "ripple.idle-poll-millis",
       "type": "java.lang.Long",
       "description": "消费者空闲时轮询存储的等待间隔（毫秒）。",

@@ -27,6 +27,21 @@ public interface RippleAdmin {
 
     Optional<Entry> find(UUID id);
 
+    record Metadata(long offset, UUID id, String topic, Instant created, String traceId) {
+        private static Metadata from(Entry entry) {
+            return new Metadata(entry.offset(), entry.id(), entry.message().topic(), entry.created(),
+                    entry.message().headers().getOrDefault("traceId", entry.id().toString()));
+        }
+    }
+
+    default List<Metadata> metadata(String topic, long from, int limit) {
+        return messages(topic, from, limit).stream().map(Metadata::from).toList();
+    }
+
+    default Optional<Metadata> metadata(UUID id) {
+        return find(id).map(Metadata::from);
+    }
+
     int resetTopic(String topic, long from);
 
     int reset(String topic, String group, long from);

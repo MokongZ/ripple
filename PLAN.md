@@ -19,8 +19,8 @@
 |--------------------------------------------|---------------------------------------------------------------------------------------|
 | 插件选择、文件重开、死信和重放             | FileContractTest、StoreContract                                                       |
 | 同键顺序、延时、旧租约、分组隔离、异步发送 | PostgresTest、StoreContract                                                           |
-| 两种引擎并发验证                           | StoreContract 对各引擎分别运行 6 线程、12 个键、240 条消息，核对顺序和总数            |
-| 跨进程恢复                                 | PostgresTest.crashedConsumerRedelivery 在子 JVM 认领后强制退出，父进程重新认领相同 ID |
+| 三种引擎并发验证                           | StoreContract 对各引擎分别运行 6 线程、12 个键、240 条消息，核对顺序和总数            |
+| 跨进程恢复                                 | PostgresTest.crashedConsumerRedelivery 在子 JVM 执行 ACK 后、提交前强制退出，父进程接管并检查业务写入 |
 | 事件与事务                                 | LocalEventsTest、PostgresTest.atomicBusinessWrite、springOutbox                       |
 | 自动监听、续租、唤醒、清理                 | automaticListenerAndRenewal、wakeAfterCommit、contract                                |
 | 无服务文件模式与默认 PostgreSQL Starter    | ExampleTest、demo.sh、smoke 独立工程                                                  |
@@ -29,7 +29,73 @@
 
 ## EMS 功能补齐验收
 
-最新 bash verify.sh clean install 共 16 项，无跳过，独立 PostgreSQL 示例通过。两种引擎均运行
+使用隔离 PostgreSQL 并按 README 配置 MySQL、Redis 测试环境后，执行 `bash verify.sh clean install`。三种引擎均运行
 AdminContract，覆盖权限、订阅、积压和排序计数、元数据、发送消费线程、活跃租约保护、组与主题回放和清理。PostgresTest.twoApplications
 启动两个 Spring 上下文验证广播、标签和心跳，automaticListenerAndRenewal 检查超时事件，scheduledRetention
-检查定时清理并保护延时消息。独立示例每次 clean package 防止沿用旧版 SNAPSHOT。管理能力通过 Java API 提供，未提供图形界面。
+检查定时清理并保护延时消息。独立示例每次 clean package 防止沿用旧版 SNAPSHOT。管理 API 由独立控制台复用。
+
+## 第五阶段 · 故障恢复验收
+
+- `StoreContract.verifyLeaseTakeover` 在 PostgreSQL、MySQL 和 SQLite 上检查租约到期后的接管。旧消费者不能续租、重试、确认或写入死信。同键下一条消息必须等待新持有者确认。
+- `PostgresTest.crashedConsumerRedelivery` 在独立 JVM 中写入消费幂等键、业务记录并执行 ACK，随后在提交前终止进程。接管者必须收到相同 ID，第二次投递成功后只有一条业务记录。
+- `PostgresTest.rejectedAckRollsBackDedupAndBusinessWriteBeforeRetry` 在第一次消费时使 ACK 失效，校验自动重试后仅第二次写入生效。
+- `ReliabilityTest.pollingRecoversAfterTransientStorageErrors` 连续两次在认领前注入异常，校验轮询恢复且未消耗业务重试次数。
+- `MysqlTest.lostNotificationsDoNotFailCommittedSends` 在协调接口注入监听及通知异常，校验数据库写入仍返回消息 ID，轮询可以认领和确认。监听注册失败后使用轮询，重启实例可重新注册。
+
+后两项为接口故障注入，不覆盖数据库主从切换、网络分区或 Redis 启动时不可达。
+
+## 第五阶段 · 批量收发与并发上限
+
+按 README 配置隔离测试库后执行 `bash verify.sh clean install -Dripple.load.messages=1200`。StoreContract 逐条路径和批量路径各发送 1,200 条顺序消息，使用 12 个顺序键、6 个消费线程，逐条 ACK。逐条路径使用一个存储实例。批量路径在同一 JVM 内使用两个存储实例，JDBC 插件共用数据源，文件插件共用文件。写入批次为 128，认领上限为 8。检查每键次序、消息 ID 唯一性、总数和最终积压。
+
+| 存储 | 逐条写入 ms | 批量写入 ms | 逐条认领及确认 ms | 批量认领及确认 ms |
+|---|---:|---:|---:|---:|
+| PostgreSQL | 267 | 72 | 5034 | 1618 |
+| SQLite | 1321 | 78 | 2642 | 1760 |
+| MySQL | 1619 | 403 | 1532 | 1320 |
+
+以上为本机一次完整回归的耗时，先逐条再批量，未控制缓存预热，包含线程调度和校验开销，不含业务处理。不能据此推断跨机稳态吞吐或延迟分位数。
+
+ReliabilityTest.brokerCapacityAppliesBeforeClaimAcrossSubscriptions 在两个订阅共用一个槽位时阻塞首个处理器，验证另一订阅中的消息仍可取消，释放槽位后恢复消费。
+
+## 第六阶段 · 半事务消息
+
+- TransactionContract 在三种存储上验证预备消息不可见、两个实例并发提交、幂等回滚、相反决议冲突、旧回查结果失效、业务键复用以及无订阅时提交失败后的恢复。
+- PostgresTest.commitJoinsBusinessTransaction 验证外层 JDBC 事务回滚同时撤回发布和终态。recoverPreparedAfterRestart 在新 Spring 上下文中依次模拟异常、UNKNOWN 和 COMMIT。
+- MysqlTest.notifyOnlyOnFirstTransactionCommit 验证准备和回滚不发送通知，重复提交仅触发一次通知调用。
+- 回查依赖应用能查询可信的业务终态。未实现跨库原子提交、未知结果自动裁决和终态记录清理。
+
+## 第七阶段 · 可观测性
+
+- ObservabilityTest.scrapeBacklogWithoutExposingIdentifiers 使用 PrometheusMeterRegistry 导出真实文本，核对待处理和死信计数、采样时间、投递事件及耗时，验证关闭订阅会注销积压指标。
+- ObservabilityTest.transactionCheckerOutcome 检查默认关闭积压采集及 UNKNOWN 回查指标。
+- ObservabilityTest.traceFollowsDownstreamMessagesAndClearsOnFailure 覆盖同步、异步、批量和半事务发送，校验显式链路覆盖与消费异常退出后的上下文清理。
+- monitoring/ripple.rules.yml 提供四条 Prometheus 告警规则。部署前在目标环境执行 `promtool check rules monitoring/ripple.rules.yml`，验证抓取、阈值和告警路由。
+
+
+## 第八阶段 · 监控接入验收
+
+原路线的性能与观测工作已分别提前在第五和第七阶段实施。第八阶段验收复用 ObservabilityTest、监控配置元数据和 monitoring/ripple.rules.yml。PrometheusMeterRegistry 真实导出、指标标签隐私和采样注销已测试。告警规则通过 YAML 解析，未接入线上 Prometheus 和 Alertmanager。
+
+## 第九阶段 · 独立管理控制台
+
+ripple-console 通过 SPI 连接三种存储，默认仅本机只读，死信重投单独授权。ConsoleTest 使用 SQLite 临时文件和真实 HTTP 请求验证登录、元数据、轨迹、只读拒绝、二次确认、重投及重复操作冲突。独立可执行 JAR 使用本机 Chrome 在 1350 和 390 像素宽度检查登录、消息列表、轨迹、刷新、退出及页面宽度。浏览器验收使用 SQLite 示例数据。
+
+## 第十阶段 · SDK 和本地发版门禁
+
+- ripple-bom 管理 12 个 SDK 模块，独立 smoke 工程使用 BOM 并运行 PostgreSQL 示例。
+- 以 3f3f761 为基线，652 条原始声明保留，当前检查 714 条声明。移除签名反例被拦截。
+- 0.2.0-rc.1 在临时工作区完成全工程构建，45 项测试通过，无失败或跳过。生成 52 个制品，另附 LOCAL-ONLY.txt，53 个 SHA-256 校验值全部核对通过。正式版本号和缺失隔离测试服务的反例被拦截。
+- 交付范围为本地演练，未执行对外发布、签名、Git 提交、推送或标签操作。复现步骤见 [本地发版说明](release/README.md)。
+
+## 第十一阶段 · 可靠性修复与控制台查询优化
+
+- JDBC 区分连接池默认关闭自动提交和 Spring 管理的业务事务。用 poolWithoutAutoCommit 验证写入、独占认领、确认以及消费键保留期。
+- StoreContract 验证跳过死信后，同键后续投递仍有租约时拒绝重投。PostgreSQL 使用订阅行共享锁和排他锁协调认领与重投，按主题和组隔离。PostgresTest 覆盖跨组并发以及预备事务提交前后的主题删除。
+- 持久化监听器支持懒加载单例，拒绝 @Async。标准 Spring 广播器使用异步执行器时，Outbox 仍在发布线程执行。
+- TransactionContract 验证待确认消息阻止主题删除、回查达到配置上限后保留人工决议能力。消费幂等表升级步骤见 README。
+- 控制台列表和详情使用 RippleAdmin.metadata。内置 JDBC 在数据库侧提取 traceId，只传输序号、ID、主题、创建时间和链路字段。第三方 SPI 默认沿用原查询，可覆盖这两个方法优化读取。
+- AdminContract 验证分页、缺失记录、查询上限和默认链路 ID。ConsoleTest 验证自定义链路 ID 和正文、私有头的隔离。
+- 事件、耗时和积压指标增加 mode 标签。ObservabilityTest 在同一主题建立名为 broadcast 的普通消费组和两个广播实例，验证两类积压独立统计，广播实例 ID 不进入指标。
+- 广播指标按逻辑组名聚合。待确认事务提供总量、回查耗尽、最长等待时长指标及两条告警。控制台将人工决议和死信重投分开授权。
+- JDBC 通过 ServiceLoader 查找 JdbcTransactionContext。Spring 事务适配器由 ripple-spring 提供，打包时需保留 META-INF/services。拆出重投、消息头投影、监听器校验、观察者分发及事务指标采集。

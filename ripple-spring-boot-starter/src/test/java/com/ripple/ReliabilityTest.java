@@ -11,6 +11,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.scheduling.annotation.Async;
+
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -19,8 +23,55 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 
 class ReliabilityTest {
+    static class LazyConfig {
+        @Bean
+        @Lazy
+        LazyConsumer lazyConsumer() {
+            return new LazyConsumer();
+        }
+    }
+
+    static class LazyConsumer {
+        final CountDownLatch received = new CountDownLatch(1);
+
+        @RippleListener(topic = "lazy", group = "g")
+        public void receive(String value) {
+            received.countDown();
+        }
+    }
+
+    static class AsyncConsumer {
+        @Async
+        @RippleListener(topic = "async", group = "g")
+        public void receive(String value) {
+            fail("Async listener must not start");
+        }
+    }
+
+    @Test
+    void listenerRegistration(@TempDir Path dir) {
+        ApplicationContextRunner app = new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(RippleAutoConfiguration.class))
+                .withPropertyValues("ripple.storage.type=file",
+                        "ripple.storage.path=" + dir.resolve("listeners.db"));
+        app.withBean(AsyncConsumer.class).run(ctx -> {
+            Throwable failure = ctx.getStartupFailure();
+            assertNotNull(failure);
+            while (failure.getCause() != null) {
+                failure = failure.getCause();
+            }
+            assertTrue(failure.getMessage().contains("cannot be @Async"));
+        });
+        app.withUserConfiguration(LazyConfig.class).run(ctx -> {
+            ctx.getBean(RippleTemplate.class).send("lazy", "value");
+            assertTrue(ctx.getBean(LazyConsumer.class).received.await(5, TimeUnit.SECONDS));
+        });
+    }
+
     @Test
     void metrics(@TempDir Path dir) {
         new ApplicationContextRunner()
@@ -104,6 +155,69 @@ class ReliabilityTest {
         assertEquals(id, delivery.id());
         assertEquals(2, delivery.attempt());
         assertTrue(storage.ack(delivery));
+    }
+
+    @Test
+    void pollingRecoversAfterTransientStorageErrors(@TempDir Path dir) {
+        FileStorage store = new FileStorage(dir.resolve("recovery.db"));
+        store.subscribe("recover", "g");
+        UUID id = store.append(new Message("recover", "data"));
+        AtomicInteger claims = new AtomicInteger();
+        StorageEngine intermittent = (StorageEngine) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{StorageEngine.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("claim") && claims.incrementAndGet() <= 2) {
+                        throw new IllegalStateException("Storage temporarily offline");
+                    }
+                    return method.invoke(store, args);
+                });
+        List<StorageEngine.Delivery> received = new ArrayList<>();
+        RippleWorker worker = new RippleWorker(intermittent, "recover", "g",
+                Duration.ofSeconds(5), Duration.ZERO, received::add);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        worker.run(new Semaphore(0), () -> received.isEmpty() && System.nanoTime() < deadline,
+                Duration.ofMillis(10));
+        assertEquals(3, claims.get());
+        assertEquals(1, received.size());
+        assertEquals(id, received.get(0).id());
+        assertEquals(1, received.get(0).attempt());
+        assertEquals(0, store.pending("recover", "g", false));
+    }
+
+    @Test
+    void brokerCapacityAppliesBeforeClaimAcrossSubscriptions(@TempDir Path dir) throws Exception {
+        FileStorage store = new FileStorage(dir.resolve("capacity.db"));
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (DefaultBroker broker = new DefaultBroker(store, "", 4096, false, 0,
+                RippleAdmin.Rule.FULL, BrokerTiming.DEFAULT, 1)) {
+            broker.subscribe("slow", "g", GroupType.CLUSTER, 2, Duration.ofSeconds(5),
+                    Duration.ZERO, 0, delivery -> {
+                        entered.countDown();
+                        try {
+                            assertTrue(release.await(5, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(e);
+                        }
+                    });
+            broker.send(new Message("slow", "hold"));
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            CountDownLatch resumed = new CountDownLatch(1);
+            broker.subscribe("fast", "g", GroupType.CLUSTER, 2, Duration.ofSeconds(5),
+                    Duration.ZERO, 0, delivery -> resumed.countDown());
+            try {
+                UUID queued = broker.send(new Message("fast", "waiting"));
+                assertFalse(resumed.await(300, TimeUnit.MILLISECONDS));
+                assertTrue(store.cancel(queued, "g"), "No lease while capacity is exhausted");
+                broker.send(new Message("fast", "next"));
+            } finally {
+                release.countDown();
+            }
+            assertTrue(resumed.await(3, TimeUnit.SECONDS));
+            Awaitility.await().until(() -> store.pending("fast", "g", false) == 0
+                    && store.pending("slow", "g", false) == 0);
+        }
     }
 
     @Test

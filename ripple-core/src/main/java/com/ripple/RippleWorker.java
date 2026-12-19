@@ -155,7 +155,7 @@ public record RippleWorker(
             report(d, "START", start, null);
             RuntimeException error = null;
             try {
-                handler.accept(d);
+                RippleTrace.invoke(d, handler);
             } catch (RuntimeException failure) {
                 error = failure;
             }
@@ -226,11 +226,31 @@ public record RippleWorker(
     }
 
     public void run(Semaphore wake, BooleanSupplier active, Duration idlePoll) {
+        run(wake, active, idlePoll, null);
+    }
+
+    void run(Semaphore wake, BooleanSupplier active, Duration idlePoll, Semaphore capacity) {
         while (active.getAsBoolean() && !Thread.currentThread().isInterrupted()) {
             try {
-                if (poll()) {
+                // Reserve capacity before starting a lease. Never queue already claimed work.
+                if (capacity != null && !capacity.tryAcquire(50, TimeUnit.MILLISECONDS)) {
                     continue;
                 }
+                try {
+                    if (!active.getAsBoolean()) {
+                        return;
+                    }
+                    if (poll()) {
+                        continue;
+                    }
+                } finally {
+                    if (capacity != null) {
+                        capacity.release();
+                    }
+                }
+            } catch (InterruptedException stop) {
+                Thread.currentThread().interrupt();
+                return;
             } catch (RuntimeException failure) {
                 LOG.log(System.Logger.Level.ERROR, "Polling failed", failure);
             }
