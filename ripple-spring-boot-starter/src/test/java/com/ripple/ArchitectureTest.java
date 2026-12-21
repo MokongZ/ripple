@@ -32,6 +32,7 @@ class ArchitectureTest {
             Map.entry("spring-boot-starter", Set.of("spring", "storage-postgresql")),
             Map.entry("spring-boot-starter-mysql", Set.of("spring", "storage-mysql", "redis")),
             Map.entry("console", Set.of("storage-postgresql", "storage-mysql", "storage-file")),
+            Map.entry("benchmark", Set.of("core", "storage-postgresql", "storage-mysql", "storage-file")),
             Map.entry("example", Set.of("spring", "storage-file")),
             Map.entry("bom", Set.of()));
 

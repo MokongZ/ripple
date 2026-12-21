@@ -34,12 +34,18 @@ public record RippleTemplate(DefaultBroker broker) {
         replies.reserve(id, deadline);
         try {
             send(message.header("ripple.replyId", id.toString()));
+            long waitMillis = 1L;
             while (System.currentTimeMillis() < deadline) {
                 Optional<String> answer = replies.read(id);
                 if (answer.isPresent()) {
                     return answer.get();
                 }
-                Thread.sleep(Math.max(1, Math.min(25, deadline - System.currentTimeMillis())));
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0L) {
+                    break;
+                }
+                Thread.sleep(Math.max(1L, Math.min(waitMillis, remaining)));
+                waitMillis = Math.min(25L, waitMillis * 2L);
             }
             throw new RippleException(RippleFailure.Code.TIMEOUT, "Reply timed out");
         } catch (InterruptedException interrupted) {

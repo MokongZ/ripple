@@ -11,8 +11,13 @@ import java.util.*;
 public final class FileStorage implements StorageEngine {
     private final int compressionThreshold;
     private final String url;
+    private final RippleAdmin admin = new FileAdmin() {
+        protected <T> T transaction(Work<T> work) {
+            return write(work::run);
+        }
+    };
 
-    private static final int SCHEMA_VERSION = 8;
+    private static final int SCHEMA_VERSION = 9;
     private static final List<Migration> MIGRATIONS =
             List.of(
                     FileStorage::initialSchema,
@@ -32,6 +37,11 @@ public final class FileStorage implements StorageEngine {
                         update(c, "ALTER TABLE sub ADD COLUMN contract TEXT");
                         update(c, "CREATE TABLE replies(id TEXT PRIMARY KEY,expires BIGINT NOT NULL,body TEXT)");
                         update(c, "CREATE INDEX reply_expiry ON replies(expires)");
+                    },
+                    c -> {
+                        update(c, "CREATE INDEX IF NOT EXISTS history_topic_seq ON history(topic,seq)");
+                        update(c, "CREATE INDEX IF NOT EXISTS history_created ON history(created)");
+                        update(c, "CREATE INDEX IF NOT EXISTS events_stamp ON events(stamp)");
                     });
 
     private static void addTransactions(Connection c) throws SQLException {
@@ -371,11 +381,7 @@ public final class FileStorage implements StorageEngine {
     }
 
     public RippleAdmin admin() {
-        return new FileAdmin() {
-            protected <T> T transaction(Work<T> work) {
-                return write(work::run);
-            }
-        };
+        return admin;
     }
 
     public int purge(Instant before) {

@@ -266,3 +266,8 @@ WHERE prepared_at IS NULL AND tx_state='PREPARED';
 ALTER TABLE ripple.subscription ADD COLUMN IF NOT EXISTS contract text;
 CREATE TABLE IF NOT EXISTS ripple.replies(id varchar(36) PRIMARY KEY, expires bigint NOT NULL, body text);
 CREATE INDEX IF NOT EXISTS ripple_reply_expiry ON ripple.replies(expires);
+
+CREATE INDEX IF NOT EXISTS ripple_ready_live ON ripple.delivery(grp, available, id) WHERE NOT dead;
+CREATE INDEX IF NOT EXISTS ripple_message_topic_seq ON ripple.message(topic, seq);
+CREATE INDEX IF NOT EXISTS ripple_message_created ON ripple.message(created_at);
+CREATE INDEX IF NOT EXISTS ripple_events_stamp ON ripple.events(stamp);

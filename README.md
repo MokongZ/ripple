@@ -103,7 +103,7 @@ Redis Pub/Sub 在提交后唤醒消费者，丢失通知时由轮询补偿。消
 
 ## 发送去重与消费幂等
 
-两个选项独立生效，默认关闭。升级 PostgreSQL 或 MySQL 时先执行对应建表脚本中新增的 dedup 表及索引语句。SQLite 首次打开自动升级到版本 8。
+两个选项独立生效，默认关闭。升级 PostgreSQL 或 MySQL 时先执行对应建表脚本中新增的 dedup 表及索引语句。SQLite 首次打开自动升级到最新版本（版本 9）。
 
 ```java
 Message event = json.message("orders", order).businessKey("created:" + order.orderId());
@@ -130,7 +130,7 @@ public void consume(Order order) {
 
 业务表和消息表共用 Spring JDBC 事务时，优先在 `@Transactional` 方法里调用 `template.send` 或同步发布 `RippleEventBridge.Outbox`。当业务结果需从另一个系统确认时，可以先保存半事务消息，待结果明确后再提交或回滚。
 
-新库请使用完整的 [PostgreSQL 脚本](ripple-storage-postgresql/src/main/resources/ripple.sql) 或 [MySQL 脚本](ripple-storage-mysql/src/main/resources/ripple-mysql.sql)。升级已有事务表时，先暂停写入和回查。PostgreSQL 执行脚本末尾的 `prepared_at`、`check_base` 增列及回填语句。MySQL 仅对缺少这两列的旧表执行一次 [事务表升级脚本](ripple-storage-mysql/src/main/resources/upgrade-transaction-checks.sql)。SQLite 应用自动升级到版本 8。历史待确认事务从迁移时间开始计算等待时长。
+新库请使用完整的 [PostgreSQL 脚本](ripple-storage-postgresql/src/main/resources/ripple.sql) 或 [MySQL 脚本](ripple-storage-mysql/src/main/resources/ripple-mysql.sql)。升级已有事务表时，先暂停写入和回查。PostgreSQL 执行脚本末尾的 `prepared_at`、`check_base` 增列及回填语句。MySQL 仅对缺少这两列的旧表执行一次 [事务表升级脚本](ripple-storage-mysql/src/main/resources/upgrade-transaction-checks.sql)。SQLite 应用自动升级到最新版本（版本 9）。历史待确认事务从迁移时间开始计算等待时长。
 
 ```java
 Message event = json.message("orders", order).businessKey("created:" + order.orderId());
@@ -353,9 +353,13 @@ public void bill(String payload) {
 
 同一主题和实际消费组的首次注册会固定标签、表达式、严格顺序、幂等及跳过死信策略。不同实例配置冲突时拒绝启动。预建组使用 `provision`，两参数 `subscribe` 和手动消费会注册无过滤配置。更改过滤规则时应停用旧消费者并使用新组，或排空后删除旧组再注册。直接调用底层 claim 不执行监听器过滤。
 
-### 第十三阶段升级
+### 第十三 / 第十五阶段升级
 
-先停止旧版本消费者。PostgreSQL 已有库执行 [ripple.sql](ripple-storage-postgresql/src/main/resources/ripple.sql) 末尾的订阅表增列、回复表及索引语句。MySQL 已有库执行一次 [upgrade-phase13.sql](ripple-storage-mysql/src/main/resources/upgrade-phase13.sql)。新库直接执行完整建表脚本。SQLite 由应用迁移到版本 8，控制台只打开已升级的文件。旧订阅首次注册时绑定配置，全部读端升级后再开启压缩。
+先停止旧版本消费者。PostgreSQL 已有库执行 [ripple.sql](ripple-storage-postgresql/src/main/resources/ripple.sql) 末尾的订阅表增列、回复表及索引语句。MySQL 已有库按需执行 [upgrade-phase13.sql](ripple-storage-mysql/src/main/resources/upgrade-phase13.sql) 与 [upgrade-phase15.sql](ripple-storage-mysql/src/main/resources/upgrade-phase15.sql)。新库直接执行完整建表脚本。SQLite 由应用自动迁移到版本 9，控制台只打开已升级的文件。旧订阅首次注册时绑定配置，全部读端升级后再开启压缩。
+
+### 基准压测
+
+项目提供独立模块 `ripple-benchmark`（不进入 `ripple-bom`）。在已安装 PostgreSQL 17 工具的本机可直接运行 `bash bench.sh --mode=all --messages=5000 --notifications=true`（自动拉起隔离临时 PG 实例并在退出时清理），或通过 `java -jar ripple-benchmark/target/ripple-benchmark-0.2.0-SNAPSHOT.jar --storage=postgresql|mysql|file --url=... --user=... --password=...` 连接目标测试库。
 
 ### 发送策略与压缩
 

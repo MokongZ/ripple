@@ -27,7 +27,9 @@ public final class FlowControl {
     private final Semaphore slots;
     private final StorageCircuit writes;
     private final StorageCircuit reads;
+    private static final long BACKLOG_CACHE_NANOS = 250_000_000L;
     private final Map<String, Long> reservations = new HashMap<>();
+    private final Map<String, BacklogSnapshot> backlogCache = new HashMap<>();
     private final LongAdder rejected = new LongAdder();
     private final LongAdder deferred = new LongAdder();
 
@@ -133,6 +135,47 @@ public final class FlowControl {
                 (key, total) -> total == amount.longValue() ? null : total - amount));
     }
 
+    private synchronized void recordCommitted(Map<String, Integer> counts) {
+        counts.forEach((topic, amount) -> backlogCache.compute(topic, (key, snapshot) -> {
+            if (snapshot == null) {
+                return new BacklogSnapshot(0L, amount, Long.MIN_VALUE, amount);
+            }
+            return snapshot.withAdded(amount);
+        }));
+    }
+
+    private long largestBacklog(String topic, long pendingTotal) {
+        long queryStart = System.nanoTime();
+        BacklogSnapshot cached;
+        long beforeCommitted;
+        synchronized (this) {
+            cached = backlogCache.get(topic);
+            beforeCommitted = cached == null ? 0L : cached.totalCommitted();
+        }
+        if (cached != null
+                && cached.sampledAtNanos() != Long.MIN_VALUE
+                && queryStart - cached.sampledAtNanos() < BACKLOG_CACHE_NANOS
+                && pendingTotal <= policy.maxBacklog() - cached.estimated()) {
+            return cached.estimated();
+        }
+        long largest = storage.admin().groups(topic).stream()
+                .mapToLong(RippleAdmin.Group::backlog).max().orElse(0);
+        synchronized (this) {
+            BacklogSnapshot latest = backlogCache.get(topic);
+            if (latest != null
+                    && latest.sampledAtNanos() != Long.MIN_VALUE
+                    && latest.sampledAtNanos() >= queryStart) {
+                return latest.estimated();
+            }
+            long currentCommitted = latest == null ? 0L : latest.totalCommitted();
+            long deltaDuringQuery = Math.max(0L, currentCommitted - beforeCommitted);
+            BacklogSnapshot refreshed = new BacklogSnapshot(
+                    largest, deltaDuringQuery, queryStart, currentCommitted);
+            backlogCache.put(topic, refreshed);
+            return refreshed.estimated();
+        }
+    }
+
     private <T> T guardedWrite(Map<String, Integer> counts, Supplier<T> action) {
         if (policy.maxBacklog() == 0 || counts.isEmpty()) {
             return action.get();
@@ -140,15 +183,27 @@ public final class FlowControl {
         Map<String, Long> totals = reserve(counts);
         try {
             for (String topic : counts.keySet()) {
-                long largest = storage.admin().groups(topic).stream()
-                        .mapToLong(RippleAdmin.Group::backlog).max().orElse(0);
-                if (totals.get(topic) > policy.maxBacklog() - largest) {
+                long pendingTotal = totals.get(topic);
+                long largest = largestBacklog(topic, pendingTotal);
+                if (pendingTotal > policy.maxBacklog() - largest) {
                     throw new RippleException(RippleFailure.Code.BACKLOG_FULL, "Backlog limit reached: " + topic);
                 }
             }
-            return action.get();
+            T result = action.get();
+            recordCommitted(counts);
+            return result;
         } finally {
             release(counts);
+        }
+    }
+
+    private record BacklogSnapshot(long observed, long localDelta, long sampledAtNanos, long totalCommitted) {
+        long estimated() {
+            return observed + localDelta;
+        }
+
+        BacklogSnapshot withAdded(int amount) {
+            return new BacklogSnapshot(observed, localDelta + amount, sampledAtNanos, totalCommitted + amount);
         }
     }
 

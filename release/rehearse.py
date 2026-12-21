@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 NS = "{http://maven.apache.org/POM/4.0.0}"
-EXCLUDED = {"ripple-console", "ripple-example", "ripple-storage-tck"}
+EXCLUDED = {"ripple-benchmark", "ripple-console", "ripple-example", "ripple-storage-tck"}
 
 
 def require(condition, message):

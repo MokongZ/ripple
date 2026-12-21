@@ -4,11 +4,20 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
-record JdbcReplies(JdbcAdmin admin, String table) implements ReplyStore {
+record JdbcReplies(JdbcAdmin admin, String table, AtomicLong lastSweep) implements ReplyStore {
+    private static final long SWEEP_INTERVAL_NANOS = 5_000_000_000L;
+
     public void reserve(UUID id, long expires) {
+        long now = System.nanoTime();
+        long previous = lastSweep.get();
+        boolean sweep = (previous == Long.MIN_VALUE || now - previous >= SWEEP_INTERVAL_NANOS)
+                && lastSweep.compareAndSet(previous, now);
         admin.transaction(c -> {
-            admin.update(c, "DELETE FROM " + table + " WHERE expires<=?", System.currentTimeMillis());
+            if (sweep) {
+                admin.update(c, "DELETE FROM " + table + " WHERE expires<=?", System.currentTimeMillis());
+            }
             return admin.update(c, "INSERT INTO " + table + "(id,expires) VALUES(?,?)", id.toString(), expires);
         });
     }

@@ -5,10 +5,12 @@ import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Common administration over normalized SQL views. */
 public abstract class JdbcAdmin implements RippleAdmin {
     private final String prefix, subs;
+    private final AtomicLong lastReplySweep = new AtomicLong(Long.MIN_VALUE);
 
     protected JdbcAdmin(String prefix, String subs) {
         this.prefix = prefix;
@@ -220,7 +222,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     @Override
     public ReplyStore replies() {
-        return new JdbcReplies(this, prefix + "replies");
+        return new JdbcReplies(this, prefix + "replies", lastReplySweep);
     }
 
     @Override

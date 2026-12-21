@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS ripple_history
 (
     topic,
     seq
+), INDEX history_created (
+    created
 )
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE =utf8mb4_0900_bin;
 CREATE TABLE IF NOT EXISTS ripple_queue
@@ -147,6 +149,8 @@ CREATE TABLE IF NOT EXISTS ripple_events
     action TEXT, worker TEXT, stamp BIGINT, INDEX
 (
     id
+), INDEX events_stamp (
+    stamp
 )
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE =utf8mb4_0900_bin;
 CREATE TABLE IF NOT EXISTS ripple_sequence_cursor

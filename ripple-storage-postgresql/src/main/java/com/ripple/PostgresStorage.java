@@ -38,6 +38,11 @@ public final class PostgresStorage implements StorageEngine {
             " WHERE id=? AND grp=? AND lease=? AND available>clock_timestamp()";
     private final DataSource source;
     private final JdbcScope scope = new JdbcScope();
+    private final RippleAdmin admin = new PostgresAdmin() {
+        protected <T> T transaction(Work<T> work) {
+            return PostgresStorage.this.transaction(work::run);
+        }
+    };
 
     public PostgresStorage(DataSource source) {
         this(source, 0);
@@ -318,27 +323,59 @@ public final class PostgresStorage implements StorageEngine {
         return transaction(c -> JdbcDeliveryQueries.POSTGRES.pending(c, topic, group, dead));
     }
 
+    private static final int PURGE_BATCH = 5000;
+
     public int purge(Instant before) {
-        return execute(
-                """
-                WITH removed AS (
-                    DELETE FROM ripple.message m WHERE created_at<?
-                    AND NOT EXISTS (SELECT FROM ripple.delivery d WHERE d.id=m.id) RETURNING id
-                ), expired AS (
-                    DELETE FROM ripple.consumer_dedup k WHERE recorded_at<?
-                    AND (k.id IN (SELECT id FROM removed)
-                        OR NOT EXISTS (SELECT FROM ripple.message m WHERE m.id=k.id))
-                ), traces AS (
-                    DELETE FROM ripple.events WHERE id IN (SELECT id::text FROM removed)
-                ) SELECT count(*) FROM removed
-                        """,
-                s -> {
-                    try (ResultSet r = s.executeQuery()) {
-                        r.next();
-                        return r.getInt(1);
-                    }
-                },
-                Timestamp.from(before), before.toEpochMilli());
+        Timestamp cutoff = Timestamp.from(before);
+        long cutoffMillis = before.toEpochMilli();
+        int total = 0;
+        while (true) {
+            int removed = execute(
+                    """
+                    WITH candidate AS (
+                        SELECT m.id FROM ripple.message m WHERE m.created_at<?
+                        AND NOT EXISTS (SELECT 1 FROM ripple.delivery d WHERE d.id=m.id)
+                        LIMIT ? FOR UPDATE OF m SKIP LOCKED
+                    ), removed AS (
+                        DELETE FROM ripple.message m USING candidate c WHERE m.id=c.id RETURNING m.id
+                    ), expired AS (
+                        DELETE FROM ripple.consumer_dedup k WHERE k.recorded_at<?
+                        AND k.id IN (SELECT id FROM removed)
+                    ), traces AS (
+                        DELETE FROM ripple.events WHERE id IN (SELECT id::text FROM removed)
+                    ) SELECT count(*) FROM removed
+                            """,
+                    s -> {
+                        try (ResultSet r = s.executeQuery()) {
+                            r.next();
+                            return r.getInt(1);
+                        }
+                    },
+                    cutoff, PURGE_BATCH, cutoffMillis);
+            total += removed;
+            if (removed < PURGE_BATCH) {
+                break;
+            }
+        }
+        while (true) {
+            int expiredDedup = execute(
+                    """
+                    WITH orphan AS (
+                        SELECT topic, scope_key, dedup_key FROM ripple.consumer_dedup k
+                        WHERE k.recorded_at<?
+                        AND NOT EXISTS (SELECT 1 FROM ripple.message m WHERE m.id=k.id)
+                        LIMIT ? FOR UPDATE OF k SKIP LOCKED
+                    )
+                    DELETE FROM ripple.consumer_dedup k USING orphan o
+                    WHERE k.topic=o.topic AND k.scope_key=o.scope_key AND k.dedup_key=o.dedup_key
+                    """,
+                    PreparedStatement::executeUpdate,
+                    cutoffMillis, PURGE_BATCH);
+            if (expiredDedup < PURGE_BATCH) {
+                break;
+            }
+        }
+        return total;
     }
 
     // Dedicated connection, optional. Polling continues if notifications are unavailable.
@@ -396,11 +433,7 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     public RippleAdmin admin() {
-        return new PostgresAdmin() {
-            protected <T> T transaction(Work<T> work) {
-                return PostgresStorage.this.transaction(work::run);
-            }
-        };
+        return admin;
     }
 
     private <T> T transaction(JdbcScope.Work<T> work) {

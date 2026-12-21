@@ -30,6 +30,7 @@
         <module>ripple-redis</module>
         <module>ripple-spring-boot-starter-mysql</module>
         <module>ripple-console</module>
+        <module>ripple-benchmark</module>
         <module>ripple-bom</module>
     </modules>
     <build>

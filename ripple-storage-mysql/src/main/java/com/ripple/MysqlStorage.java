@@ -13,6 +13,11 @@ public final class MysqlStorage implements StorageEngine {
     private final DataSource source;
     private final JdbcScope scope = new JdbcScope();
     private final MysqlCoordination coordination;
+    private final RippleAdmin admin = new MysqlAdmin() {
+        protected <T> T transaction(Work<T> work) {
+            return write(work::run);
+        }
+    };
 
     public MysqlStorage(DataSource source) {
         this(source, null);
@@ -101,7 +106,7 @@ public final class MysqlStorage implements StorageEngine {
             }
 
             UUID publish(Connection c, Message message) throws SQLException {
-                lockTopic(c, message.topic());
+                lockTopic(c, message.topic(), message.orderKey() != null);
                 return append(c, message);
             }
         };
@@ -112,11 +117,14 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public List<UUID> appendBatch(List<Message> messages) {
+        Map<String, Boolean> topicLocks = new TreeMap<>();
+        for (Message m : messages) {
+            topicLocks.merge(m.topic(), m.orderKey() != null, Boolean::logicalOr);
+        }
         List<UUID> result =
                 write(c -> {
-                    for (String topic :
-                            messages.stream().map(Message::topic).distinct().sorted().toList()) {
-                        lockTopic(c, topic);
+                    for (Map.Entry<String, Boolean> entry : topicLocks.entrySet()) {
+                        lockTopic(c, entry.getKey(), entry.getValue());
                     }
                     List<UUID> ids = new ArrayList<>();
                     for (Message m : messages) {
@@ -163,9 +171,14 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     static void lockTopic(Connection c, String topic) throws SQLException {
-        try (PreparedStatement s =
-                     c.prepareStatement(
-                             "SELECT topic FROM ripple_catalog WHERE topic=? FOR UPDATE")) {
+        lockTopic(c, topic, true);
+    }
+
+    static void lockTopic(Connection c, String topic, boolean exclusive) throws SQLException {
+        String sql = exclusive
+                ? "SELECT topic FROM ripple_catalog WHERE topic=? FOR UPDATE"
+                : "SELECT topic FROM ripple_catalog WHERE topic=? FOR SHARE";
+        try (PreparedStatement s = c.prepareStatement(sql)) {
             s.setString(1, topic);
             try (ResultSet rows = s.executeQuery()) {
                 if (!rows.next()) {
@@ -298,33 +311,47 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public RippleAdmin admin() {
-        return new MysqlAdmin() {
-            protected <T> T transaction(Work<T> work) {
-                return write(work::run);
-            }
-        };
+        return admin;
     }
 
     public int purge(Instant before) {
         return coordination == null ? cleanup(before) : coordination.purge(() -> cleanup(before));
     }
 
+    private static final int PURGE_BATCH = 5000;
+
     private int cleanup(Instant before) {
-        return write(c -> {
-            int n =
-                    update(
-                            c,
-                            "DELETE FROM ripple_history WHERE created<? AND NOT EXISTS(SELECT 1 FROM ripple_queue WHERE id=ripple_history.id)",
-                            before.toEpochMilli());
-            update(c, "DELETE FROM ripple_consumer_dedup WHERE recorded_at<? "
-                    + "AND NOT EXISTS(SELECT 1 FROM ripple_history WHERE id=ripple_consumer_dedup.id)",
-                    before.toEpochMilli());
-            update(
+        long cutoff = before.toEpochMilli();
+        int total = 0;
+        while (true) {
+            int removed = write(c -> update(
                     c,
-                    "DELETE FROM ripple_events WHERE stamp<? AND NOT EXISTS(SELECT 1 FROM ripple_history WHERE id=ripple_events.id)",
-                    before.toEpochMilli());
-            return n;
-        });
+                    "DELETE FROM ripple_history WHERE created<? AND NOT EXISTS(SELECT 1 FROM ripple_queue WHERE id=ripple_history.id) LIMIT ?",
+                    cutoff, PURGE_BATCH));
+            total += removed;
+            if (removed < PURGE_BATCH) {
+                break;
+            }
+        }
+        while (true) {
+            int removedDedup = write(c -> update(
+                    c,
+                    "DELETE FROM ripple_consumer_dedup WHERE recorded_at<? AND NOT EXISTS(SELECT 1 FROM ripple_history WHERE id=ripple_consumer_dedup.id) LIMIT ?",
+                    cutoff, PURGE_BATCH));
+            if (removedDedup < PURGE_BATCH) {
+                break;
+            }
+        }
+        while (true) {
+            int removedEvents = write(c -> update(
+                    c,
+                    "DELETE FROM ripple_events WHERE stamp<? AND NOT EXISTS(SELECT 1 FROM ripple_history WHERE id=ripple_events.id) LIMIT ?",
+                    cutoff, PURGE_BATCH));
+            if (removedEvents < PURGE_BATCH) {
+                break;
+            }
+        }
+        return total;
     }
 
     public List<UUID> deadLetters(String topic, String group, int limit) {

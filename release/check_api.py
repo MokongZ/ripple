@@ -11,7 +11,7 @@ BASELINE = ROOT / "release" / "api-3f3f761.txt"
 def signatures(root):
     result = set()
     for module in sorted(root.glob("ripple-*")):
-        if module.name in {"ripple-console", "ripple-example", "ripple-storage-tck"}:
+        if module.name in {"ripple-benchmark", "ripple-console", "ripple-example", "ripple-storage-tck"}:
             continue
         classes = sorted((module / "target/classes/com/ripple").rglob("*.class"))
         if not classes:

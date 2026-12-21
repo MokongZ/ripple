@@ -144,3 +144,25 @@ ripple-console 通过 SPI 连接三种存储，默认仅本机只读，死信重
 各项保护默认关闭，适用范围、配置示例与限制见 [流控与动态并发](README.md#流控与动态并发)。
 
 本机执行 `bash verify.sh -o verify`，71 项通过，5 项 MySQL 相关测试因缺少实例跳过。Checkstyle 无违规，SDK 兼容性检查保留 652 条基线声明，当前共 868 条。
+
+## 第十五阶段 · 生产级可靠性与性能验证
+
+| 项目 | 实现与验收 |
+|---|---|
+| 15.1 独立压测模块 | 新增独立可执行 `ripple-benchmark` 模块（不进入 `ripple-bom`，排除在 SDK API 基线外，通过 `ArchitectureTest` 与 `BenchmarkTest`）及一键临时 PG 压测脚本 `bench.sh`，支持 PostgreSQL / MySQL / SQLite，统计预热后稳态 TPS、P50/P95/P99 及 HikariCP 连接占用。 |
+| 15.2 SQL 执行计划、锁与清理优化 | PostgreSQL 新增部分/复合索引 `ripple_ready_live(grp,available,id) WHERE NOT dead`、`ripple_message_topic_seq`、`ripple_message_created`、`ripple_events_stamp`（10,000 死信 + 100 活消息场景下 `EXPLAIN (ANALYZE, BUFFERS)` 实证 `ripple_ready_live` 仅 1 个共享缓冲页命中、0.005ms 跳过死信，整条 `CLAIM` 耗时 0.762ms）；`purge` 改为 5,000 行分批 + `FOR UPDATE SKIP LOCKED` 无锁冲突清理；MySQL 降级无序发送 `lockTopic` 为 `FOR SHARE`（仅顺序消息保留 `FOR UPDATE`），提供 `upgrade-phase15.sql` 与 5,000 行分批 `cleanup`；SQLite 自动迁移至版本 9 补齐历史与事件索引。 |
+| 15.3 积压统计与请求响应优化 | `FlowControl` 的 `max-backlog` 改为 250ms 采样缓存 + 本地已提交增量预估（通过采样起点时间戳与查询期间提交增量对齐防止并发覆盖丢增量，接近上限时实时回源查库）；`JdbcReplies` 按存储实例隔离过期清理节流（每 5 秒最多清理一次，避免跨实例互斥）；`RippleTemplate.request` 改为 1ms→25ms 指数退避轮询。 |
+| 15.4 稳态吞吐、P99 与大积压追赶 | 本机 PostgreSQL 17 实测：开启 `max-backlog=100000` 写入 50,000 条从 **23,110 msg/s（p50 21.02ms）提升至 102,035 msg/s（p50 4.19ms，约 4.4×）**；Request-Reply 在未开 `LISTEN` 轮询模式下为 4.9 req/s（受 200ms 空闲轮询限制），开启 `LISTEN/NOTIFY` 并配合 1ms→25ms 退避轮询达到 **207～223 req/s（p50 4.4～4.7ms，p99 5.0～6.0ms）**；200,000 条大积压批量写入 **117,702 msg/s（p99 9.16ms）**、追赶消费 **19,532 msg/s（10.2s 清空）**、分批 `purge` **945.9ms（211,438 rows/s）**；顺序消息（2,000 条 / 16 键）批量写入 33,204 msg/s、消费 1,161 msg/s（受单键队列深度 `NOT EXISTS` 校验制约）；SQLite 5,000 条批量写入 22,841 msg/s、消费 2,357 msg/s。 |
+| 15.5 多进程竞争与真实 DB 断连自愈 | `MultiProcessRecoveryTest` 启动 3 个独立子 JVM 进程并发竞争消费 8 键 × 30 条（240 条）顺序消息，严格校验每次插入 `executeUpdate()==1` 与 `ack()==true`、零丢失、零重复、每键严格递增且多进程真实分担；同时启停独立 PostgreSQL 17 集群（`pg_ctl stop/start`），在 3s 慢轮询下验证断库期间写熔断开启、重启后连接池与熔断器恢复、`LISTEN ripple_ready` 重新建立并在 `<1.5s` 内唤醒投递。 |
+
+本机执行 `bash verify.sh -o verify`，74 项通过，0 失败，5 项 MySQL 相关测试因缺少实例跳过。Checkstyle 0 违规，SDK 兼容性检查通过（652 条基线声明全部保留，当前共 868 条）。MySQL 索引与锁降级已通过编译和代码检查，待第 16 阶段多库 CI 矩阵在真实 MySQL 8.4 上执行实测。
+
+## 第十六阶段 · 长稳验证、自动化 CI 与生产交付（计划）
+
+| 项目 | 工作与验收 |
+|---|---|
+| 16.1 长稳与资源泄漏浸泡 | 持续运行并监控线程、JDBC 连接、内存、表膨胀与定期清理平衡，定义可复现验收条件。 |
+| 16.2 多库自动化 CI 矩阵 | 自动运行 PostgreSQL、MySQL、Redis、SQLite 契约与升级脚本测试，汇总 Checkstyle、SDK 兼容检查与发版门禁。 |
+| 16.3 性能报告与生产部署指南 | 基于实测基线输出连接池、并发度、限流阈值、保留期建议及故障排查运维手册，推进业务试点验收。 |
+
+以上阶段为建议路线，具体容量目标依据实际部署环境与基准结果确定。
