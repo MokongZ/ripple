@@ -6,15 +6,16 @@
 
 ## 1. Design Philosophy: Why a Brokerless, Database-Backed Embedded MQ?
 
-Most Spring Boot applications face an uncomfortable infrastructure cliff when moving beyond in-process `ApplicationEvent`:
+Most Spring Boot applications hit a practical gap between two extremes:
 
-- **In-process events (`Spring Event` / `@Async`)** have zero operational cost, but lose in-flight work on JVM restarts, cannot coordinate across multiple instances, and offer no retries, dead-letter queues, or delayed scheduling.
-- **Standalone brokers (`Kafka` / `RocketMQ` / `RabbitMQ`)** deliver high throughput, but introduce a separate distributed cluster to deploy, monitor, patch, and keep consistent with relational business transactions (forcing teams to build a custom Transactional Outbox anyway).
+- **Plain `Spring Events` aren't enough**: Lightweight for simple in-process callbacks, but insufficient when you need crash durability, multi-instance coordination, ordered/delayed delivery, or business-critical events that must be **recordable, traceable, and retryable**.
+- **Full-blown standalone MQs (`Kafka` / `RocketMQ` / `RabbitMQ`) are too heavy**: Deploying and operating a separate broker cluster—plus still building a custom Transactional Outbox to stay consistent with relational writes—is overkill for everyday business systems.
 
-**RippleMQ occupies the middle ground purposefully**:
-1. **Zero Standalone Broker**: Embeds directly inside the host JVM as a library/starter and persists queues in the relational database the service already operates (**PostgreSQL 17** by default, **MySQL 8.4** with optional Redis wakeups, or **SQLite** for single-node/local setups).
-2. **Native ACID Alignment**: Producers can write business rows and publish messages inside the **exact same Spring JDBC `@Transactional` commit**—eliminating dual-write inconsistency without external CDC pipelines.
-3. **Deliberate Non-Goals**: RippleMQ does *not* implement a standalone NameServer, network proxy, or custom log-segment storage engine, and is *not* meant for million-TPS telemetry firehoses.
+The most pragmatic solution is to **implement MQ capabilities directly on top of your existing relational database**:
+1. **Covers Everyday Messaging Scenarios**: Unified support for **synchronous events, asynchronous events, normal messages, ordered messages, and delayed messages** via one embedded JAR—no standalone broker required (**PostgreSQL 17** by default, **MySQL 8.4** with optional Redis wakeups, or **SQLite** for single-node setups).
+2. **Recordable, Traceable & Retryable**: Persists message history and delivery traces (queryable by `businessKey` / `traceId` with replay), automatic backoff retries, and dead-letter redrive.
+3. **Native ACID Alignment**: Publishes messages inside the exact same Spring JDBC `@Transactional` commit as your business SQL.
+4. **Deliberate Non-Goals**: RippleMQ does *not* implement a standalone NameServer, network proxy, or custom log-segment storage engine, and is *not* meant for million-TPS telemetry firehoses.
 
 ---
 

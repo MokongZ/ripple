@@ -15,9 +15,9 @@
 
 ## Why RippleMQ?
 
-Many Spring Boot teams outgrow in-process `@EventListener` (lost events on restart, no retries, no delayed jobs, no multi-node coordination), yet deploying and operating a full `Kafka` or `RocketMQ` cluster—plus building a custom Transactional Outbox to stay consistent with relational writes—is overkill.
+Many Spring Boot projects hit the same practical middle ground: **plain Spring Events aren't enough for production workflows, yet operating a full Kafka or RocketMQ cluster is too heavy**.
 
-**RippleMQ bridges that gap in a single JAR:**
+RippleMQ implements MQ capabilities **directly on top of your existing relational database**—covering everyday **synchronous events, asynchronous events, normal messages, ordered messages, and delayed messages** in a single JAR, while keeping critical business flows **recordable, traceable, retryable**, and natively aligned with `@Transactional`:
 
 | Capability | Spring `@EventListener` | DIY Outbox Table + Cron | **RippleMQ** | Kafka / RocketMQ |
 |---|---|---|---|---|
