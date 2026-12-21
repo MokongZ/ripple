@@ -174,3 +174,44 @@ OR REPLACE SQL SECURITY INVOKER VIEW ripple_outstanding AS
 SELECT q.id, q.topic, h.seq, q.grp, q.dead
 FROM ripple_queue q
          JOIN ripple_history h ON q.id = h.id;
+
+CREATE TABLE IF NOT EXISTS ripple_dedup (
+    topic VARCHAR(191) NOT NULL,
+    scope_key VARCHAR(256) NOT NULL,
+    dedup_key VARCHAR(255) NOT NULL,
+    id CHAR(36) NOT NULL,
+    PRIMARY KEY(topic, scope_key, dedup_key),
+    FOREIGN KEY(id) REFERENCES ripple_history(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS ripple_message_tx (
+    tx_id VARCHAR(36) PRIMARY KEY,
+    topic VARCHAR(191) NOT NULL,
+    body LONGTEXT,
+    order_key VARCHAR(255),
+    due VARCHAR(40),
+    headers LONGTEXT,
+    next_check BIGINT,
+    tx_state VARCHAR(16) NOT NULL,
+    checks INTEGER NOT NULL,
+    prepared_at BIGINT,
+    check_base INTEGER NOT NULL DEFAULT 0,
+    published_id VARCHAR(36),
+    INDEX tx_due(topic,tx_state,next_check,tx_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+-- Preserve legacy consumer keys for a full retention window after upgrade.
+CREATE TABLE IF NOT EXISTS ripple_consumer_dedup (
+    topic VARCHAR(191) NOT NULL,
+    scope_key VARCHAR(256) NOT NULL,
+    dedup_key VARCHAR(255) NOT NULL,
+    id CHAR(36) NOT NULL,
+    recorded_at BIGINT NOT NULL,
+    PRIMARY KEY(topic, scope_key, dedup_key),
+    INDEX consumer_expiry(recorded_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+INSERT INTO ripple_consumer_dedup(topic,scope_key,dedup_key,id,recorded_at)
+SELECT topic,scope_key,dedup_key,id,UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000
+FROM ripple_dedup WHERE scope_key LIKE 'C%'
+ON DUPLICATE KEY UPDATE recorded_at=ripple_consumer_dedup.recorded_at;

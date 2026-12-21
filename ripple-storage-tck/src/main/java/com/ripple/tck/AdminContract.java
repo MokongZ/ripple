@@ -19,10 +19,14 @@ public final class AdminContract {
         assertTrue(
                 admin.clients(Instant.EPOCH).stream().anyMatch(n -> n.instance().equals("node")));
         admin.rule(topic, RippleAdmin.Rule.READ);
-        assertThrows(IllegalStateException.class, () -> s.append(new Message(topic, "no")));
+        RippleException denied = assertThrows(RippleException.class,
+                () -> s.append(new Message(topic, "no")));
+        assertEquals(RippleFailure.Code.ACCESS_DENIED, denied.code());
         admin.rule(topic, RippleAdmin.Rule.WRITE);
         UUID id = s.append(new Message(topic, "one").header("tag", "订单&=+").ordered("key"));
-        UUID tail = s.append(new Message(topic, "two"));
+        String trace = "a&b=c +%";
+        UUID tail = s.append(new Message(topic, "two").header("traceId", trace)
+                .header("private", "x&traceId=wrong"));
         Duration lease = Duration.ofSeconds(5);
         assertTrue(s.claim(topic, a, lease).isEmpty());
         admin.rule(topic, RippleAdmin.Rule.FULL);
@@ -30,6 +34,14 @@ public final class AdminContract {
         assertEquals(Thread.currentThread().getName(), entry.sender());
         assertEquals("订单&=+", entry.message().headers().get("tag"));
         assertEquals(2, admin.messages(topic, entry.offset(), 10).size());
+        RippleAdmin.Metadata metadata = admin.metadata(id).orElseThrow();
+        assertEquals(new RippleAdmin.Metadata(entry.offset(), id, topic, entry.created(), id.toString()),
+                metadata);
+        assertEquals(List.of(metadata), admin.metadata(topic, entry.offset(), 1));
+        assertEquals(tail, admin.metadata(topic, entry.offset() + 1, 1).get(0).id());
+        assertEquals(trace, admin.metadata(tail).orElseThrow().traceId());
+        assertTrue(admin.metadata(UUID.randomUUID()).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> admin.metadata(topic, 0, 1001));
         assertEquals(2, admin.groups(topic).size());
         assertTrue(
                 admin.groups(topic).stream()

@@ -1,0 +1,157 @@
+package com.ripple;
+
+import com.ripple.api.util.NamedThreadFactory;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Lifecycle calls are serialized by DefaultBroker. Subscription handles may close independently. */
+final class BrokerRuntime {
+    private static final System.Logger LOG = System.getLogger(BrokerRuntime.class.getName());
+    private final StorageEngine storage;
+    private final String instance;
+    private final boolean notifications;
+    private final long retention;
+    private final BrokerTiming timing;
+    private final Semaphore capacity;
+    private final Map<UUID, Subscription> clients = new ConcurrentHashMap<>();
+    private ScheduledThreadPoolExecutor timers;
+    private ScheduledExecutorService maintenance;
+    private AutoCloseable listener;
+    private boolean started;
+
+    BrokerRuntime(StorageEngine storage, String instance, boolean notifications, long retention,
+                  BrokerTiming timing, int maxInFlight) {
+        this.storage = storage;
+        this.instance = instance;
+        this.notifications = notifications;
+        this.retention = retention;
+        this.timing = timing;
+        capacity = maxInFlight == 0 ? null : new Semaphore(maxInFlight, true);
+    }
+
+    Set<String> subscribedTopics() {
+        Set<String> topics = new HashSet<>();
+        clients.values().forEach(client -> topics.add(client.worker.topic()));
+        return Set.copyOf(topics);
+    }
+
+    Set<String> getSubGroups() {
+        HashSet<String> groups = new HashSet<String>();
+        clients.values().forEach(client -> groups.add(client.group));
+        return Set.copyOf(groups);
+    }
+
+    private void guarded(Runnable task) {
+        try {
+            task.run();
+        } catch (RuntimeException error) {
+            LOG.log(System.Logger.Level.WARNING, "Broker maintenance failed", error);
+        }
+    }
+
+    void start() {
+        if (started) {
+            return;
+        }
+        timers = new ScheduledThreadPoolExecutor(2, new NamedThreadFactory("ripple-lease"));
+        timers.setRemoveOnCancelPolicy(true);
+        maintenance =
+                Executors.newSingleThreadScheduledExecutor(
+                        new NamedThreadFactory("ripple-maintenance"));
+        long heartbeat = timing.heartbeat().toMillis();
+        maintenance.scheduleWithFixedDelay(
+                () -> clients.values().forEach(client -> guarded(client::renew)),
+                heartbeat,
+                heartbeat,
+                TimeUnit.MILLISECONDS);
+        if (retention > 0) {
+            maintenance.scheduleWithFixedDelay(
+                    () -> guarded(() -> storage.purge(Instant.now().minusSeconds(retention))),
+                    1000,
+                    timing.purgeInterval().toMillis(),
+                    TimeUnit.MILLISECONDS);
+        }
+        started = true;
+    }
+
+    ScheduledExecutorService timers() {
+        return timers;
+    }
+
+    Subscription attach(RippleWorker worker, int threads) {
+        storage.subscribe(worker.topic(), worker.group());
+        if (notifications && listener == null) {
+            listener = storage.listen(() -> clients.values().forEach(Subscription::wake));
+        }
+        Subscription client = new Subscription(worker, threads);
+        clients.put(client.id, client);
+        try {
+            guarded(client::renew);
+            client.pool.launch();
+            return client;
+        } catch (RuntimeException | Error failure) {
+            client.close();
+            throw failure;
+        }
+    }
+
+    void stop() {
+        if (!started) {
+            return;
+        }
+        started = false;
+        maintenance.shutdownNow();
+        List<Subscription> active = List.copyOf(clients.values());
+        active.forEach(Subscription::quiesce);
+        long deadline = System.nanoTime() + timing.shutdownTimeout().toNanos();
+        active.forEach(client -> client.pool.drain(deadline));
+        timers.shutdownNow();
+        if (listener != null) {
+            try {
+                listener.close();
+            } catch (Exception e) {
+                LOG.log(System.Logger.Level.WARNING, "Notification shutdown failed", e);
+            }
+            listener = null;
+        }
+    }
+
+    final class Subscription implements AutoCloseable {
+        private final UUID id = UUID.randomUUID();
+        private final RippleWorker worker;
+        private final String group;
+        private final SubscriptionPool pool;
+
+        private Subscription(RippleWorker worker, int threads) {
+            this.worker = worker;
+            group = worker.group();
+            pool = new SubscriptionPool(worker, threads, timing, capacity);
+        }
+
+        boolean isRunning() {
+            return pool.isRunning();
+        }
+
+        private void renew() {
+            storage.admin()
+                    .heartbeat(
+                            worker.topic(), group, instance.isBlank() ? id.toString() : instance);
+        }
+
+        private void wake() {
+            pool.wake();
+        }
+
+        private synchronized void quiesce() {
+            pool.quiesce();
+            clients.remove(id);
+        }
+
+        public void close() {
+            quiesce();
+            pool.drain(System.nanoTime() + timing.shutdownTimeout().toNanos());
+        }
+    }
+}

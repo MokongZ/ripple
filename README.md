@@ -3,6 +3,8 @@
 Java 17 嵌入式消息队列，适配 Spring Boot 3.5。默认 Starter 使用 PostgreSQL，也可选择 MySQL 或单机 SQLite 文件。无需独立
 Broker、Redis 或 Quartz。
 
+[独立控制台](#独立控制台) · [统一版本管理](#统一版本管理) · [本地发版演练](release/README.md) · [验收记录](PLAN.md)
+
 ## 立即体验
 
 在项目根目录执行 `bash demo.sh`。示例使用本地 ripple-demo.db，不连接业务库。已打包时只需 Java 17，首次从源码构建需
@@ -58,7 +60,7 @@ template.sendAsync(message, producerExecutor);
 
 纯文本也可直接用 send(topic, body)、sendOrderly(topic, key, body)、sendDelayed(topic, body, duration)。纯生产应用必须先用
 storage.subscribe(topic, group) 注册所有目标组，或先启动消费者。无订阅会拒绝写入，新组不补历史消息。同一应用内每个主题和组只声明一个方法，用
-concurrency 控制并行度。不要给持久化监听器标 @Async，方法返回即视为成功。
+concurrency 控制并行度。支持可识别的懒加载单例监听器。持久化监听器的方法或类带有 @Async 时启动失败，避免处理完成前就 ACK。
 
 ## MySQL 与可选 Redis
 
@@ -99,6 +101,77 @@ Redis Pub/Sub 在提交后唤醒消费者，丢失通知时由轮询补偿。消
 。要验证跨实例唤醒，再配置独立 Redis 的 `RIPPLE_REDIS_TEST_URL` 和 `RIPPLE_REDIS_TEST_PASS`。运行
 `mvn -pl ripple-spring-boot-starter-mysql -am test`。未提供对应 URL 时跳过相关用例。
 
+## 发送去重与消费幂等
+
+两个选项独立生效，默认关闭。升级 PostgreSQL 或 MySQL 时先执行对应建表脚本中新增的 dedup 表及索引语句。SQLite 首次打开自动升级到版本 7。
+
+```java
+Message event = json.message("orders", order).businessKey("created:" + order.orderId());
+UUID first = template.send(event);
+UUID retry = template.send(event);
+```
+
+PostgreSQL、MySQL 和 SQLite 按主题与业务键去重。并发发送、异步发送及批量发送复用首次成功写入的 ID，不覆盖原始内容、顺序键或投递时间。业务键最长 255 个字符，区分大小写。请为不同业务事件使用不同的键。取消投递、ACK 和回放都不会释放发送键。
+
+```java
+@RippleListener(topic = "orders", group = "billing",
+        idempotent = true, idempotentKey = "#order.orderId")
+public void consume(Order order) {
+    billingService.createInvoice(order);
+}
+```
+
+- 仅配置 `idempotent = true` 时按消息 ID 去重。指定 `idempotentKey` 时按 JSON 正文中的字段去重，支持 `#别名.字段.子字段` 形式的英文标识符路径，别名代表根对象，不执行 SpEL。字段必须是整数或非空白字符串，最长 255 个字符。缺失或非法字段进入失败终态。
+- 消费键按主题和实际消费组隔离。重复投递只做 ACK，回放时仍然生效。开启后自动使用 Spring JDBC 事务，要求 PostgreSQL 或 MySQL 与业务写入共用数据源和事务管理器。幂等记录、业务写入与 ACK 共同回滚。不可同时开启 strictSequence。外部 HTTP 等副作用仍需自行保证幂等。
+- 发送去重键随原消息历史清理。PostgreSQL 和 MySQL 的消费幂等键单独存储，只有原消息历史已清理且首次成功消费事务登记键的时间早于清理截止时间，才会过期。关闭清理时记录持续保留。删除主题会清除该主题的消费键和顺序游标，有待确认事务时拒绝删除。
+- **升级前**暂停旧版本消费者及清理任务，执行对应建表脚本末尾的 `consumer_dedup` 建表、索引和数据复制语句，再启动新版本。旧消费键从迁移时重新计算保留期。不要混跑新旧消费者。
+
+## 半事务消息与业务回查
+
+业务表和消息表共用 Spring JDBC 事务时，优先在 `@Transactional` 方法里调用 `template.send` 或同步发布 `RippleEventBridge.Outbox`。当业务结果需从另一个系统确认时，可以先保存半事务消息，待结果明确后再提交或回滚。
+
+新库请使用完整的 [PostgreSQL 脚本](ripple-storage-postgresql/src/main/resources/ripple.sql) 或 [MySQL 脚本](ripple-storage-mysql/src/main/resources/ripple-mysql.sql)。升级已有事务表时，先暂停写入和回查。PostgreSQL 执行脚本末尾的 `prepared_at`、`check_base` 增列及回填语句。MySQL 仅对缺少这两列的旧表执行一次 [事务表升级脚本](ripple-storage-mysql/src/main/resources/upgrade-transaction-checks.sql)。SQLite 应用自动升级到版本 7。历史待确认事务从迁移时间开始计算等待时长。
+
+```java
+Message event = json.message("orders", order).businessKey("created:" + order.orderId());
+UUID txId = template.prepare(event, Duration.ofMinutes(2));
+// 持久化 txId 与业务单据的关联。以下分支根据可信业务结果选择执行。
+if (confirmed) {
+    UUID messageId = template.commit(txId);
+} else if (definitivelyCancelled) {
+    template.rollback(txId);
+}
+MessageTransactions.Status status = template.transactionStatus(txId);
+```
+
+- `prepare` 返回事务 ID。PREPARED 不出现在消息历史和消费队列中。外层 JDBC 事务未提交时，其他连接看不到预备记录。若需独立恢复，先持久化预备记录再发起外部业务操作。
+- `commit` 将消息发布与状态更新放在同一事务。订阅、主题写权限和顺序以提交时为准，延时使用消息原定的绝对时间。无订阅时提交失败，恢复订阅后可重试。重复提交同一个事务返回相同消息 ID，反向操作会抛异常。多个 `prepare` 会产生不同事务 ID，跨事务重发需要业务键去重。
+- `rollback` 终止待确认消息，不能撤回已提交投递。终态会清空预备正文、头和顺序键，保留事务 ID、主题、结果、消息 ID 和回查次数，暂不自动删除。历史清理后重复提交仍返回原 ID。
+- 应用注册一个 `TransactionChecker` Bean 即可为对应主题启动回查。每个应用内同一主题只能有一个回查器。未注册时不自动处理，纯 Java 可调用 `template.checkTransaction(checker, retryAfter)` 单次检查。
+
+```java
+@Bean
+TransactionChecker orderChecker(OrderService orders) {
+    return new TransactionChecker() {
+        public String topic() {
+            return "orders";
+        }
+
+        public Decision check(MessageTransactions.Check check) {
+            return switch (orders.outcome(check.message().businessKey())) {
+                case CONFIRMED -> Decision.COMMIT;
+                case CANCELLED -> Decision.ROLLBACK;
+                default -> Decision.UNKNOWN;
+            };
+        }
+    };
+}
+```
+
+回查器只查询业务结果，可能被多次调用。首次等待时间由 `prepare` 指定。默认每 1 秒扫描一次，每主题每轮最多 32 条。认领后默认 30 秒可重新检查。分别通过 `ripple.transaction.poll-millis` 和 `ripple.transaction.retry-millis` 调整。请给业务查询设置超时，重查间隔应长于正常查询时间。旧回查结果在新实例接管后失效。UNKNOWN、异常和进程退出均保留待确认状态。
+
+`ripple.transaction.max-checks` 限制每条消息的自动认领次数，默认 0 表示不限。各实例需使用相同上限。达到上限后保留 PREPARED，需人工核实后提交或回滚。
+
 ## 事务和同步语义
 
 - send 返回 UUID，表示写入成功。若有外层事务，以最终提交为准。sendAsync 使用调用者提供的线程池，不传播 Spring
@@ -106,8 +179,68 @@ Redis Pub/Sub 在提交后唤醒消费者，丢失通知时由轮询补偿。消
 - 本地同步和异步事件使用 Spring 原生 @EventListener 与 @EnableAsync、@Async。仅显式发布
   `publisher.publishEvent(new RippleEventBridge.Outbox(message))` 会触发持久化桥接。
 - PostgreSQL 或 MySQL 下，可在 @Transactional 方法中直接 send 或同步发布 Outbox，与业务 JDBC
-  写入共享同一数据源和事务管理器。请保持默认同步事件分发并传播异常。文件插件不加入外层业务事务。
-- 同主题同键按存储写入顺序串行投递。并发发送不存在调用顺序保证。延时、重试或死信队头会阻塞同键。延时时间为最早可投递时间，需保证应用和数据库时钟同步。
+  写入共享同一数据源和事务管理器。Spring 标准事件广播器配置线程池后仍在发布线程执行 Outbox 桥接。请确保分发异常向外传播。文件插件不加入外层业务事务。
+- 同主题同键按存储写入顺序串行投递。并发发送不存在调用顺序保证。延时、重试或默认死信策略会阻塞同键。跳过死信后，如果同组同键仍有有效租约，重投返回 false，请在投递结束后重试。延时时间为最早可投递时间，需保证应用和数据库时钟同步。
+
+## 批量收发与消费并发
+
+`template.sendBatch(messages)` 在一个事务内写入整个批次，返回值与输入顺序对应。PostgreSQL 对无业务键消息每 128 条执行一次 JDBC 批处理，碰到业务键先执行前面的写入。SQLite 版本 5 新增按主题、消费组、死信状态和可用时间查找的索引。
+
+手动消费者可通过 `StorageEngine` 批量认领，例如按当前空闲处理槽位最多拉取 8 条。
+
+```java
+List<StorageEngine.Delivery> deliveries =
+        storage.claimBatch("orders", "billing", Duration.ofSeconds(30), 8);
+```
+
+- 每批上限为 1 到 256 条。内置插件在一次数据库操作事务内认领，同一个顺序键最多返回一条。不同键之间不保证返回顺序。未覆盖该接口的第三方插件默认最多返回一条。
+- 每条消息有独立租约，认领时开始计时。调用方逐条处理并检查 `ack`、`retry` 或 `deadLetter` 返回值。长任务及时续租，批次大小应匹配可立即执行的任务数，避免在本地排队导致租约过期。
+- 自动监听器仍然逐条认领。设置 `ripple.max-in-flight=8` 可让同一 Broker 的所有自动订阅共用 8 个处理槽位，先获取槽位再认领，处理结束或异常时归还。默认值 0 仅按各自的 `concurrency` 限制。此项不限制手动认领或其他进程。
+- 全局上限较低时，避免在处理器内同步等待同一 Broker 上的另一个消费者，以免相互等待。
+
+## 可观测性与告警
+
+宿主应用提供 Micrometer `MeterRegistry` 时自动记录事件与耗时。使用 Spring Boot Actuator 导出 Prometheus 指标时，在宿主应用引入 `org.springframework.boot:spring-boot-starter-actuator` 和 `io.micrometer:micrometer-registry-prometheus`，将 `prometheus` 加入已有的管理端点暴露列表。仅向授权监控系统开放管理端点。以下示例启用可选的积压采集。
+
+```yaml
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+ripple:
+  metrics:
+    backlog-enabled: true
+    interval-millis: 15000
+```
+
+默认抓取路径为 `/actuator/prometheus`。可在 Prometheus 的 `rule_files` 中加载 [告警规则示例](monitoring/ripple.rules.yml)，并按业务调整阈值和 Alertmanager 路由。
+
+| Prometheus 指标 | 语义 |
+|---|---|
+| `ripple_events_total` | 按 action、topic、group 统计发送、投递和回查事件。发送成功计数包含重复业务键的请求，外层事务仍可能回滚 |
+| `ripple_delivery_seconds_count`、`ripple_delivery_seconds_sum` | 单次投递处理次数和总耗时，不含排队时间 |
+| `ripple_transaction_check_seconds_count`、`ripple_transaction_check_seconds_sum` | 回查次数和耗时。action 可为 CHECK_COMMIT、CHECK_ROLLBACK、CHECK_UNKNOWN、CHECK_STALE、CHECK_ERROR |
+| `ripple_backlog` | 按 topic、group、state 统计。pending 包括延时、等待重试和处理中消息，dead 单独统计 |
+| `ripple_backlog_last_success_seconds`、`ripple_backlog_errors_total` | 最近成功采样的 Unix 秒数和累计采样失败次数。失败时保留上次结果 |
+
+积压采集默认关闭。开启后在独立线程上每轮对本实例自动订阅的每个主题查询一次所有消费组，抓取指标时只读内存。没有本地自动订阅的主题不会采集。多个实例共享数据库时，按同一数据源、主题、组、模式和状态取最大值，直接求和会重复计算。延时消息较多时应提高 pending 告警阈值。
+
+带有 `group` 的指标新增 `mode` 标签。普通消费组使用 `cluster`，广播组按逻辑组名汇总各实例，使用 `mode="broadcast"`，无消费组的事件使用 `none`。升级时请把原广播组筛选条件改为 `mode="broadcast"`，并在聚合时保留逻辑组名和模式。
+
+开启积压采集后，每轮还会统计整个存储的待确认事务。多个实例共享存储时按数据源取最大值。所有实例需配置一致的回查上限。
+
+| 指标 | 含义 |
+|---|---|
+| `ripple_transaction_prepared` | 所有待确认事务数，含未注册回查器的主题 |
+| `ripple_transaction_exhausted` | 本轮已达上限且最后一次认领的等待期已过，设置 0 次上限时不告警 |
+| `ripple_transaction_oldest_seconds` | 等待最久的待确认事务年龄，包含首次回查前的等待时间 |
+
+### 消息链路
+
+发送时可用 `message.header("traceId", traceId)` 指定链路。未指定时，消费处理器以当前消息 ID 作为链路起点。在处理器中通过 `RippleTrace.currentId()` 取得当前标识。使用 RippleTemplate 同步、异步、批量发送或准备半事务消息时，下游消息自动继承当前标识，显式指定的标识优先。处理器结束或抛错后恢复原上下文。
+
+可通过 `RippleObserver.Event.traceId()` 将消息 ID、投递次数与业务日志关联。消息 ID、链路 ID 和正文不进入指标标签。自行创建的线程或异步任务需主动传递上下文。此功能不创建 OpenTelemetry Span。
 
 ## 运行维护
 
@@ -131,9 +264,27 @@ ripple.db。使用本机可写路径，SQLite 适合单机低并发。仅一个�
 postgresql、mysql 或 file。可提供自定义 StorageEngine Bean，或实现 StorageProvider 并通过
 META-INF/services/com.ripple.StorageProvider 注册。脱离 Spring 可直接构造 RippleTemplate 和 RippleWorker。
 
+插件类可以标注 `@StorageName("file")`，名称需与 `name()` 一致。发现阶段读取注解，只构造被选中的带注解插件。旧插件仍会实例化以取得名称。重复、空白、未知名称和服务加载错误会中止选择。显式指定 `StorageProvider.select(type, loader)` 可限定发现范围，Spring 使用应用上下文的类加载器。JDBC 事务适配器随存储实例加载，不在进程中共享静态实例。类加载器隔离不提供不可信代码的安全沙箱。
+
+## 配置与错误处理
+
+Spring 在打开内置存储前读取并验证公共配置。消息大小、采样及轮询间隔必须为正数，保留时间、重试次数、并发上限与回查上限不可为负数。即使积压采集关闭，显式设置的采样间隔也需要有效。插件专属参数按需读取，优先使用 `ripple.storage.<插件名>.<选项>`，再读取 `ripple.storage.<选项>`。
+
+参数错误 `RippleArgumentException` 继承 `IllegalArgumentException`，运行状态错误 `RippleException` 继承 `IllegalStateException`。两者都实现 `RippleFailure`。捕获异常后可用 `failure instanceof RippleFailure classified` 判断，再读取 `classified.code()`。业务监听器抛出的运行时异常仍原样传播。
+
+| 错误码 | 含义 |
+|---|---|
+| `CONFIGURATION`、`INVALID_ARGUMENT` | 配置不合法或调用参数错误 |
+| `PLUGIN`、`STORAGE` | 插件发现失败或存储操作异常，可查阅原始异常 |
+| `BROKER_CLOSED`、`ACCESS_DENIED` | Broker 已关闭或读写策略禁止操作 |
+| `DELIVERY`、`SEQUENCE_GAP` | 投递失败或顺序游标不连续 |
+| `TRANSACTION_REQUIRED`、`TRANSACTION_CONFLICT` | 缺少匹配的事务或终态决议冲突 |
+
+已有 PostgreSQL 库需更新 [ripple.publish 函数](ripple-storage-postgresql/src/main/resources/ripple.sql)，才能区分主题不可写（SQLSTATE `RP001`）与缺少订阅（`RP002`）。旧函数返回的通用 SQL 异常仍归为 `STORAGE`。错误码不代表可以直接重试，提交结果未知时请先核对业务键或事务状态。
+
 ## 验证范围
 
-[计划与验收](PLAN.md) 列出实际测试。当前支持集群、广播、历史回放和可选自动清理。分布式事务回查、请求响应和图形管理控制台未实现。生产前请按真实数据规模验证
+[计划与验收](PLAN.md) 列出实际测试。当前支持集群、广播、历史回放和可选自动清理。请求响应尚未实现。生产前请按真实数据规模验证
 SQL 执行计划、积压恢复和连接池容量。
 
 ## 广播与标签
@@ -177,3 +328,52 @@ if (!page.isEmpty()) {
   claim/ack 不自动记录，告警通过应用日志接入现有监控。
 - ripple.retention-seconds 默认 0，关闭自动删除。正数开启后首次约 1 秒执行，此后每轮结束约 60
   秒再执行。按消息创建时间清除所有组都已确认的过期历史；待消费、延时和死信会保留。清理作用于整个存储，建议只在一个实例配置。清理后无法回放。
+
+
+## 独立控制台
+
+`ripple-console` 是独立的 Java 17 应用。只绑定本机 127.0.0.1，默认端口 8787。无需启动独立 Broker，业务应用不需要依赖控制台模块。通过环境变量选择一个存储。以下示例使用 demo.sh 已创建的 SQLite 文件。
+
+```bash
+mvn -pl ripple-console -am package
+export RIPPLE_CONSOLE_STORAGE=file
+export RIPPLE_CONSOLE_FILE="$PWD/ripple-demo.db"
+export RIPPLE_CONSOLE_TOKEN="$(openssl rand -hex 32)"
+java -jar ripple-console/target/ripple-console-0.2.0-SNAPSHOT.jar
+```
+
+浏览器访问 [本机控制台](http://127.0.0.1:8787)，登录时使用同一令牌，可从启动终端的环境变量安全复制。令牌必须为 24 到 256 位非空格可打印 ASCII 字符，页面只在内存中使用，刷新或退出后需要重新输入。请勿把令牌放在 URL、日志或版本库中。
+
+| 环境变量 | 用途 |
+|---|---|
+| RIPPLE_CONSOLE_STORAGE | postgresql（默认）、mysql 或 file |
+| RIPPLE_CONSOLE_URL | JDBC 地址，按选定插件使用 PostgreSQL 或 MySQL 地址 |
+| RIPPLE_CONSOLE_USER / RIPPLE_CONSOLE_PASSWORD | JDBC 用户及密码，查看时建议使用只读账号 |
+| RIPPLE_CONSOLE_FILE | SQLite 现有文件路径。控制台不建表、不执行迁移，需先用同版本应用升级。文件插件使用读写连接及事务锁 |
+| RIPPLE_CONSOLE_PORT | 默认 8787 |
+| RIPPLE_CONSOLE_WRITABLE | 默认 false。显式开启后可单条重投死信，需要对应数据库权限和页面确认 |
+| RIPPLE_CONSOLE_DECISIONS | 默认 false。独立授权人工提交、回滚和恢复回查，开启后持有控制台令牌的人都可执行 |
+
+“待确认事务”按下次回查时间列出所有主题的前 100 条，不显示正文及消息头。决议前先核实外部业务结果。提交会发布消息，回滚会清空预备正文。恢复回查会立即重新开放本轮次数额度，需有对应的回查器才能自动继续。操作校验事务 ID 和页面读取的版本，过期时请刷新。版本号在认领及恢复时递增，页面单列本轮认领次数。
+
+页面支持切换主题、查看积压与死信、分页浏览消息元数据、按 UUID 查询投递轨迹、查看最近 60 秒活跃实例。死信面板每次最多查看前 100 条。接口不返回消息正文和完整消息头，仍需保护主题、实例和链路信息。重投可能再次执行下游业务，请先确认业务幂等。
+
+## 统一版本管理
+
+使用 `ripple-bom` 管理 SDK 模块版本。先在本地安装对应版本，再在宿主 Maven 工程中导入 BOM。示例见 [smoke/pom.xml](smoke/pom.xml)。
+
+```xml
+<dependencyManagement>
+    <dependencies>
+        <dependency>
+            <groupId>com.ripple</groupId>
+            <artifactId>ripple-bom</artifactId>
+            <version>0.2.0-SNAPSHOT</version>
+            <type>pom</type>
+            <scope>import</scope>
+        </dependency>
+    </dependencies>
+</dependencyManagement>
+```
+
+随后在 dependencies 中引入需要的 RippleMQ 模块，可省略各自版本号。当前开发版本未公开发布。候选版本构建和兼容性检查见 [本地发版演练](release/README.md)。

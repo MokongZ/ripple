@@ -9,6 +9,11 @@ public @interface RippleListener {
 
     boolean strictSequence() default false;
 
+    boolean idempotent() default false;
+
+    /** Empty uses the message ID. Otherwise use a JSON field path, e.g. #order.orderId. */
+    String idempotentKey() default "";
+
     boolean transactional() default false;
 
     long[] retryIntervalsMillis() default {};

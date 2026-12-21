@@ -22,7 +22,7 @@ public interface RippleObserver {
                             message.topic(),
                             group,
                             id,
-                            message.headers().get("traceId"),
+                            message.headers().getOrDefault("traceId", id == null ? null : id.toString()),
                             attempt,
                             System.nanoTime() - start,
                             error == null ? null : error.getClass().getName()));

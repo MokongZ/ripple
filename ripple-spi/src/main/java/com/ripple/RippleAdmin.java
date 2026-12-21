@@ -6,7 +6,7 @@ import java.util.*;
 public interface RippleAdmin {
     static String broadcast(String group, String instance) {
         if (instance.isBlank() || group.isBlank()) {
-            throw new IllegalArgumentException("Missing broadcast identity");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Missing broadcast identity");
         }
         return "@broadcast:" + group.length() + ":" + group + ":" + instance;
     }
@@ -26,6 +26,21 @@ public interface RippleAdmin {
     List<Entry> messages(String topic, long from, int limit);
 
     Optional<Entry> find(UUID id);
+
+    record Metadata(long offset, UUID id, String topic, Instant created, String traceId) {
+        private static Metadata from(Entry entry) {
+            return new Metadata(entry.offset(), entry.id(), entry.message().topic(), entry.created(),
+                    entry.message().headers().getOrDefault("traceId", entry.id().toString()));
+        }
+    }
+
+    default List<Metadata> metadata(String topic, long from, int limit) {
+        return messages(topic, from, limit).stream().map(Metadata::from).toList();
+    }
+
+    default Optional<Metadata> metadata(UUID id) {
+        return find(id).map(Metadata::from);
+    }
 
     int resetTopic(String topic, long from);
 

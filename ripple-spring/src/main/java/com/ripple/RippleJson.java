@@ -11,7 +11,7 @@ public record RippleJson(ObjectMapper mapper) {
         try {
             return new Message(topic, mapper.writeValueAsString(payload));
         } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException("Cannot encode " + topic, e);
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Cannot encode " + topic, e);
         }
     }
 }

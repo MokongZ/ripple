@@ -12,9 +12,17 @@ initdb -D "$work/db" -U ripple --pwfile="$work/pass" --auth-host=scram-sha-256 -
 pg_ctl -D "$work/db" -l "$work/log" -o "-k $work -h 127.0.0.1 -p $port" -w start
 trap 'pg_ctl -D "$work/db" -m fast -w stop' EXIT
 PGPASSWORD="$RIPPLE_TEST_PASS" psql -X -h 127.0.0.1 -p "$port" -U ripple -d postgres -v ON_ERROR_STOP=1 -f ripple-storage-postgresql/src/main/resources/ripple.sql
-mvn -B -ntp "${@:-verify}"
+run_maven() {
+    if [[ -n "${RIPPLE_LOCAL_REPOSITORY:-}" ]]; then
+        mvn -B -ntp "-Dmaven.repo.local=$RIPPLE_LOCAL_REPOSITORY" \
+            "-Dmaven.repo.local.tail=$RIPPLE_DEPENDENCY_CACHE" "$@"
+    else
+        mvn -B -ntp "$@"
+    fi
+}
+run_maven "${@:-verify}"
 if [[ " $* " == *" install "* ]]; then
-    mvn -B -ntp -f smoke/pom.xml clean package
+    run_maven -f smoke/pom.xml clean package
     SPRING_DATASOURCE_URL="$RIPPLE_TEST_URL" SPRING_DATASOURCE_USERNAME=ripple \
         SPRING_DATASOURCE_PASSWORD="$RIPPLE_TEST_PASS" \
         java -jar smoke/target/ripple-postgres-smoke-1.0.jar

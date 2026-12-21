@@ -7,7 +7,7 @@ package com.ripple.redis;
 public interface StreamLock {
 
     /**
-     * @see this#lockAndExecute(Callback, String, int, long)
+     * @see #lockAndExecute(Callback, String, int, long)
      */
     <T> T lockAndExecute(Callback<T> callback, String key, int timeoutInSec) throws Throwable;
 

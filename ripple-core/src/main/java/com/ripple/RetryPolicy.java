@@ -26,17 +26,17 @@ public record RetryPolicy(
 
     public RetryPolicy {
         if (initial.isNegative() || multiplier < 1 || maximum.compareTo(initial) < 0) {
-            throw new IllegalArgumentException("Invalid retry policy");
+            throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Invalid retry policy");
         }
         Objects.requireNonNull(mode);
         if (mode == Mode.ROCKETMQ && multiplier != 1) {
-            throw new IllegalArgumentException(
+            throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION,
                     "ROCKETMQ cannot be combined with a retry multiplier");
         }
         ladder = List.copyOf(ladder);
         for (Duration step : ladder) {
             if (step.isNegative()) {
-                throw new IllegalArgumentException("Negative retry step");
+                throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Negative retry step");
             }
         }
         maximum.toMillis();
@@ -44,7 +44,7 @@ public record RetryPolicy(
 
     public static RetryPolicy ladder(long... millis) {
         if (millis.length == 0) {
-            throw new IllegalArgumentException("No retry steps");
+            throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "No retry steps");
         }
         return new RetryPolicy(
                 Duration.ofMillis(millis[0]),
@@ -69,7 +69,7 @@ public record RetryPolicy(
 
     public Duration delay(int attempt, boolean ordered) {
         if (attempt < 1) {
-            throw new IllegalArgumentException("Invalid attempt");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid attempt");
         }
         if (!ladder.isEmpty()) {
             return ladder.get(Math.min(attempt, ladder.size()) - 1);

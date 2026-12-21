@@ -28,7 +28,7 @@ public final class ConsumerClientImpl implements ConsumerClient {
     public synchronized void setListener(
             SimpleListener listener, String group, String topic, GroupType mode) {
         if (subscription != null) {
-            throw new IllegalStateException("Consumer already running");
+            throw new RippleException(RippleFailure.Code.CONFIGURATION, "Consumer already running");
         }
         bizListener = Objects.requireNonNull(listener);
         groupName = group;
@@ -39,10 +39,10 @@ public final class ConsumerClientImpl implements ConsumerClient {
     @Override
     public synchronized void setThreadNum(int num) {
         if (num <= 0) {
-            throw new IllegalArgumentException("Invalid thread count " + num);
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid thread count " + num);
         }
         if (subscription != null) {
-            throw new IllegalStateException("Consumer already running");
+            throw new RippleException(RippleFailure.Code.CONFIGURATION, "Consumer already running");
         }
         threadNum = num;
     }
@@ -53,12 +53,12 @@ public final class ConsumerClientImpl implements ConsumerClient {
             return;
         }
         if (bizListener == null) {
-            throw new IllegalStateException("Register a listener before start");
+            throw new RippleException(RippleFailure.Code.CONFIGURATION, "Register a listener before start");
         }
         if (!autoCreate
             && broker.storage().admin().groups(topicName).stream()
                     .noneMatch(g -> g.name().equals(broker.groupKey(groupName, groupType)))) {
-            throw new IllegalStateException("Subscription not configured");
+            throw new RippleException(RippleFailure.Code.CONFIGURATION, "Subscription not configured");
         }
         subscription =
                 broker.subscribe(
@@ -90,7 +90,7 @@ public final class ConsumerClientImpl implements ConsumerClient {
                         .build();
         ConsumerResult result = bizListener.consumer(List.of(msg));
         if (result == null || result.isReceiveLater()) {
-            throw new IllegalStateException("Listener requested redelivery");
+            throw new RippleException(RippleFailure.Code.DELIVERY, "Listener requested redelivery");
         }
     }
 

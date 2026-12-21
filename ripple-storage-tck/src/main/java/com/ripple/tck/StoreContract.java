@@ -31,6 +31,9 @@ public final class StoreContract {
                         null);
         assertTrue(worker.poll());
         assertEquals(List.of(id), s.deadLetters(topic, "a", 10));
+        assertTrue(s.deadLetters(topic, "b", 10).isEmpty());
+        assertTrue(s.failure(id, "b").isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> s.deadLetters(topic, "a", 0));
         assertTrue(s.claim(topic, "a", lease).isEmpty());
         assertEquals(1, s.pending(topic, "a", true));
         assertEquals(2, s.pending(topic, "b", false));
@@ -44,6 +47,11 @@ public final class StoreContract {
             assertFalse(s.ack(d));
             StorageEngine.Delivery retry = s.claim(topic, grp, lease).orElseThrow();
             assertEquals(id, retry.id());
+            assertFalse(s.renew(d, lease));
+            assertFalse(s.retry(d, Duration.ZERO));
+            assertFalse(s.fail(d, true, "stale"));
+            assertTrue(s.failure(id, grp).isEmpty());
+            assertEquals(0, s.pending(topic, grp, true));
             assertTrue(s.ack(retry));
             StorageEngine.Delivery second = s.claim(topic, grp, lease).orElseThrow();
             assertEquals(tail, second.id());
@@ -74,61 +82,169 @@ public final class StoreContract {
                 s.failure(poison, "g").orElseThrow());
         StorageEngine.Delivery allowed = s.claim("skip", "g", lease).orElseThrow();
         assertEquals(following, allowed.id());
+        assertFalse(s.redrive(poison, "g"));
         assertTrue(s.ack(allowed));
         assertTrue(s.redrive(poison, "g"));
         StorageEngine.Delivery recovered = s.claim("skip", "g", lease).orElseThrow();
         assertEquals(poison, recovered.id());
         assertTrue(s.ack(recovered));
         verifyBatch(s, api, lease);
+        verifyDedup(s, lease);
+        verifyLeaseTakeover(s, lease);
         cancelRace(s, api, lease);
-        String load = "load";
+        load(s, s, false);
+    }
+
+    public static void verifyBatchClaims(StorageEngine store, StorageEngine peer) throws Exception {
+        String topic = "batch-claim";
+        Duration lease = Duration.ofSeconds(10);
+        store.subscribe(topic, "g");
+        assertThrows(IllegalArgumentException.class, () -> store.claimBatch(topic, "g", lease, 0));
+        assertThrows(IllegalArgumentException.class, () -> store.claimBatch(topic, "g", lease, 257));
+        Message first = new Message(topic, "first").ordered("key");
+        Message second = new Message(topic, "second").ordered("key").businessKey("only-once");
+        Message normal = new Message(topic, "plain");
+        List<UUID> ids = store.appendBatch(List.of(first, second, second, normal,
+                normal.at(Instant.now().plusSeconds(3600))));
+        assertEquals(ids.get(1), ids.get(2));
+        List<StorageEngine.Delivery> claimed = peer.claimBatch(topic, "g", lease, 8);
+        assertEquals(2, claimed.size());
+        assertEquals(Set.of(ids.get(0), ids.get(3)), Set.of(claimed.get(0).id(), claimed.get(1).id()));
+        assertNotEquals(claimed.get(0).lease(), claimed.get(1).lease());
+        assertTrue(store.claimBatch(topic, "g", lease, 8).isEmpty());
+        for (StorageEngine.Delivery delivery : claimed) {
+            assertTrue(peer.ack(delivery));
+        }
+        StorageEngine.Delivery tail = store.claim(topic, "g", lease).orElseThrow();
+        assertEquals(ids.get(1), tail.id());
+        assertTrue(store.ack(tail));
+        assertTrue(store.cancel(ids.get(4), "g"));
+        load(store, peer, true);
+    }
+
+    private static void load(StorageEngine s, StorageEngine peer, boolean batch) throws Exception {
+        String load = batch ? "load-batch" : "load";
+        RippleTemplate api = new RippleTemplate(s);
+        Duration lease = Duration.ofSeconds(10);
         s.subscribe(load, "g");
         int n = Integer.getInteger("ripple.load.messages", 240);
         if (n < 240) {
             throw new IllegalArgumentException("Minimum 240 messages");
         }
         long start = System.nanoTime();
+        List<Message> buffer = new ArrayList<>();
         for (int i = 0; i < n; i++) {
-            api.sendOrderly(load, "key" + (i % 12), "" + i);
+            if (!batch) {
+                api.sendOrderly(load, "key" + (i % 12), "" + i);
+            } else {
+                buffer.add(new Message(load, "" + i).ordered("key" + (i % 12)));
+                if (buffer.size() == 128 || i + 1 == n) {
+                    assertEquals(buffer.size(), api.sendBatch(buffer).size());
+                    buffer.clear();
+                }
+            }
         }
         long queued = System.nanoTime();
         ConcurrentHashMap<String, Integer> counts = new ConcurrentHashMap<String, Integer>();
         ExecutorService pool = Executors.newFixedThreadPool(6);
         try {
-            List<Future<Void>> tasks =
-                    pool.invokeAll(
-                            Collections.nCopies(
-                                    6,
-                                    (Callable<Void>)
-                                            () -> {
-                                                while (true) {
-                                                    Optional<StorageEngine.Delivery> claim =
-                                                            s.claim(load, "g", lease);
-                                                    if (claim.isEmpty()) {
-                                                        return null;
-                                                    }
-                                                    StorageEngine.Delivery delivery = claim.get();
-                                                    Message m = delivery.message();
-                                                    assertEquals(
-                                                            Integer.parseInt(m.payload()) / 12 + 1,
-                                                            counts.merge(
-                                                                    m.orderKey(), 1, Integer::sum));
-                                                    assertTrue(s.ack(delivery));
-                                                }
-                                            }),
-                            Math.max(30, n / 10),
-                            TimeUnit.SECONDS);
+            List<Callable<Void>> readers = new ArrayList<>();
+            CyclicBarrier startReaders = new CyclicBarrier(6);
+            Set<UUID> seen = ConcurrentHashMap.newKeySet();
+            for (int i = 0; i < 6; i++) {
+                StorageEngine reader = i % 2 == 0 ? s : peer;
+                readers.add(() -> {
+                    startReaders.await(5, TimeUnit.SECONDS);
+                    while (true) {
+                        List<StorageEngine.Delivery> deliveries = batch
+                                ? reader.claimBatch(load, "g", lease, 8)
+                                : reader.claim(load, "g", lease).stream().toList();
+                        if (deliveries.isEmpty()) {
+                            return null;
+                        }
+                        assertTrue(deliveries.size() <= 8);
+                        for (StorageEngine.Delivery delivery : deliveries) {
+                            assertTrue(seen.add(delivery.id()));
+                            Message m = delivery.message();
+                            assertEquals(Integer.parseInt(m.payload()) / 12 + 1,
+                                    counts.merge(m.orderKey(), 1, Integer::sum));
+                            assertTrue(reader.ack(delivery));
+                        }
+                    }
+                });
+            }
+            List<Future<Void>> tasks = pool.invokeAll(readers, Math.max(30, n / 10), TimeUnit.SECONDS);
             for (Future<Void> task : tasks) {
                 task.get();
             }
             assertEquals(n, counts.values().stream().mapToInt(i -> i).sum());
             assertEquals(0, s.pending(load, "g", false));
             System.out.printf(
-                    "LOAD %s count=%d append_ms=%d drain_ms=%d%n",
+                    "LOAD %s batch=%b count=%d append_ms=%d drain_ms=%d%n",
                     s.getClass().getSimpleName(),
+                    batch,
                     n,
                     (queued - start) / 1_000_000,
                     (System.nanoTime() - queued) / 1_000_000);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void verifyLeaseTakeover(StorageEngine store, Duration lease)
+            throws InterruptedException {
+        String topic = "lease-takeover";
+        store.subscribe(topic, "g");
+        UUID head = store.append(new Message(topic, "head").ordered("key"));
+        UUID tail = store.append(new Message(topic, "tail").ordered("key"));
+        StorageEngine.Delivery stale =
+                store.claim(topic, "g", Duration.ofMillis(100)).orElseThrow();
+        assertEquals(head, stale.id());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        Optional<StorageEngine.Delivery> next;
+        do {
+            Thread.sleep(15);
+            next = store.claim(topic, "g", lease);
+        } while (next.isEmpty() && System.nanoTime() < deadline);
+        StorageEngine.Delivery owner = next.orElseThrow();
+        assertEquals(head, owner.id());
+        assertEquals(2, owner.attempt());
+        assertNotEquals(stale.lease(), owner.lease());
+        assertFalse(store.renew(stale, lease));
+        assertFalse(store.retry(stale, Duration.ZERO));
+        assertFalse(store.fail(stale, true, "stale"));
+        assertFalse(store.deadLetter(stale));
+        assertFalse(store.ack(stale));
+        assertTrue(store.claim(topic, "g", lease).isEmpty());
+        assertTrue(store.ack(owner));
+        StorageEngine.Delivery last = store.claim(topic, "g", lease).orElseThrow();
+        assertEquals(tail, last.id());
+        assertTrue(store.ack(last));
+    }
+
+    private static void verifyDedup(StorageEngine store, Duration lease) throws Exception {
+        store.subscribe("dedup", "g");
+        Message message = new Message("dedup", "first").businessKey("order-1");
+        assertThrows(RuntimeException.class, () -> store.appendBatch(
+                List.of(message, new Message("no-dedup-sub", "fail"))));
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            CyclicBarrier barrier = new CyclicBarrier(4);
+            Callable<UUID> send = () -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return store.append(message);
+            };
+            List<Future<UUID>> results = pool.invokeAll(List.of(send, send, send, send));
+            UUID id = results.get(0).get();
+            for (Future<UUID> result : results) {
+                assertEquals(id, result.get());
+            }
+            assertEquals(List.of(id, id), store.appendBatch(List.of(message, message)));
+            assertEquals(1, store.pending("dedup", "g", false));
+            assertTrue(store.ack(store.claim("dedup", "g", lease).orElseThrow()));
+            assertEquals(id, store.append(message));
+            assertEquals(0, store.pending("dedup", "g", false));
+            assertEquals(1, store.admin().messages("dedup", 0, 10).size());
         } finally {
             pool.shutdownNow();
         }

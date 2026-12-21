@@ -49,10 +49,11 @@ public class MysqlRedisConfiguration {
     @Lazy
     MysqlCoordination mysqlCoordination(
             RedisSupport redis,
+            RippleSettings settings,
             Environment env,
             @Qualifier("rippleRedisson") RedissonClient client) {
         RTopic topic = client.getTopic(namespace(env) + ":wake", StringCodec.INSTANCE);
-        boolean notifications = env.getProperty("ripple.notifications", Boolean.class, false);
+        boolean notifications = settings.notifications();
         return new MysqlCoordination() {
             private void publish() {
                 // Polling remains authoritative if a notification is lost.

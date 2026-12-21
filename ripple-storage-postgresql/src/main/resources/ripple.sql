@@ -160,7 +160,7 @@ RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     IF
 NOT EXISTS(SELECT FROM ripple.catalog WHERE topic=t AND policy IN ('FULL','WRITE')) THEN
-        RAISE EXCEPTION 'Topic not writable';
+        RAISE EXCEPTION 'Topic not writable' USING ERRCODE = 'RP001';
 END IF;
     IF
 k IS NOT NULL THEN
@@ -173,7 +173,7 @@ SELECT mid, grp, coalesce(due, statement_timestamp())
 FROM ripple.subscription
 WHERE topic = t;
 IF
-NOT FOUND THEN RAISE EXCEPTION 'No subscriber for topic %', t;
+NOT FOUND THEN RAISE EXCEPTION 'No subscriber for topic %', t USING ERRCODE = 'RP002';
 END IF;
     PERFORM
 pg_notify('ripple_ready', '');
@@ -218,3 +218,47 @@ CREATE TABLE IF NOT EXISTS ripple.sequence_cursor
     stream_key
 )
     );
+
+CREATE TABLE IF NOT EXISTS ripple.dedup (
+    topic text NOT NULL,
+    scope_key text NOT NULL,
+    dedup_key varchar(255) NOT NULL,
+    id uuid NOT NULL REFERENCES ripple.message(id) ON DELETE CASCADE,
+    PRIMARY KEY(topic, scope_key, dedup_key)
+);
+CREATE INDEX IF NOT EXISTS ripple_dedup_id ON ripple.dedup(id);
+
+CREATE TABLE IF NOT EXISTS ripple.message_tx (
+    tx_id VARCHAR(36) PRIMARY KEY,
+    topic TEXT NOT NULL,
+    body TEXT,
+    order_key TEXT,
+    due VARCHAR(40),
+    headers TEXT,
+    next_check BIGINT,
+    tx_state VARCHAR(16) NOT NULL,
+    checks INTEGER NOT NULL,
+    published_id VARCHAR(36)
+);
+CREATE INDEX IF NOT EXISTS ripple_tx_due ON ripple.message_tx(topic,tx_state,next_check,tx_id);
+
+-- Preserve legacy consumer keys for a full retention window after upgrade.
+CREATE TABLE IF NOT EXISTS ripple.consumer_dedup (
+    topic text NOT NULL,
+    scope_key text NOT NULL,
+    dedup_key varchar(255) NOT NULL,
+    id uuid NOT NULL,
+    recorded_at bigint NOT NULL,
+    PRIMARY KEY(topic, scope_key, dedup_key)
+);
+CREATE INDEX IF NOT EXISTS consumer_expiry ON ripple.consumer_dedup(recorded_at);
+
+INSERT INTO ripple.consumer_dedup(topic,scope_key,dedup_key,id,recorded_at)
+SELECT topic,scope_key,dedup_key,id,(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint
+FROM ripple.dedup WHERE scope_key LIKE 'C%'
+ON CONFLICT DO NOTHING;
+
+ALTER TABLE ripple.message_tx ADD COLUMN IF NOT EXISTS prepared_at bigint;
+ALTER TABLE ripple.message_tx ADD COLUMN IF NOT EXISTS check_base integer NOT NULL DEFAULT 0;
+UPDATE ripple.message_tx SET prepared_at=(extract(epoch FROM clock_timestamp())*1000)::bigint
+WHERE prepared_at IS NULL AND tx_state='PREPARED';
