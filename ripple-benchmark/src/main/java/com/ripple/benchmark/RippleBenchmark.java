@@ -16,6 +16,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
 
+import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -47,6 +48,7 @@ public final class RippleBenchmark {
     }
 
     public List<LatencyStats> run() throws Exception {
+        int baselineThreads = ManagementFactory.getThreadMXBean().getThreadCount();
         HikariDataSource dataSource = openDataSource();
         StorageEngine storage = openStorage(dataSource);
         FlowPolicy flow = config.maxBacklog() > 0
@@ -78,6 +80,9 @@ public final class RippleBenchmark {
             if ("all".equals(mode) || "request-reply".equals(mode)) {
                 results.add(runRequestReply(broker, template, payload));
             }
+            if ("soak".equals(mode)) {
+                results.addAll(new SoakRunner(config, broker, template, storage, dataSource).run(payload));
+            }
             reportPool(dataSource);
             return List.copyOf(results);
         } finally {
@@ -87,6 +92,9 @@ public final class RippleBenchmark {
             }
             if (dataSource != null) {
                 dataSource.close();
+            }
+            if ("soak".equals(config.mode())) {
+                verifyNoThreadLeak(baselineThreads);
             }
         }
     }
@@ -286,6 +294,19 @@ public final class RippleBenchmark {
         int removed = storage.purge(Instant.now().plusSeconds(1));
         long elapsed = System.nanoTime() - start;
         return LatencyStats.of(name, removed, elapsed, new long[]{elapsed});
+    }
+
+    private static void verifyNoThreadLeak(int baselineThreads) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 3_000L;
+        int current = ManagementFactory.getThreadMXBean().getThreadCount();
+        while (current > baselineThreads + 4 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100);
+            current = ManagementFactory.getThreadMXBean().getThreadCount();
+        }
+        if (current > baselineThreads + 4) {
+            throw new IllegalStateException("Possible thread leak after close: baseline="
+                    + baselineThreads + " current=" + current);
+        }
     }
 
     private void reportPool(HikariDataSource dataSource) {

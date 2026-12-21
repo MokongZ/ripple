@@ -23,7 +23,9 @@ public record BenchmarkConfig(
         long maxBacklog,
         int requests,
         boolean notifications,
-        boolean purge) {
+        boolean purge,
+        int soakSeconds,
+        int soakIntervalSeconds) {
 
     public static BenchmarkConfig parse(String[] args) {
         Map<String, String> flags = new HashMap<>();
@@ -53,7 +55,9 @@ public record BenchmarkConfig(
                 readLong(flags, "max-backlog", "RIPPLE_BENCH_MAX_BACKLOG", 0L),
                 readInt(flags, "requests", "RIPPLE_BENCH_REQUESTS", 100),
                 readBool(flags, "notifications", "RIPPLE_BENCH_NOTIFICATIONS", false),
-                readBool(flags, "purge", "RIPPLE_BENCH_PURGE", true));
+                readBool(flags, "purge", "RIPPLE_BENCH_PURGE", true),
+                readInt(flags, "soak-seconds", "RIPPLE_BENCH_SOAK_SECONDS", 20),
+                readInt(flags, "soak-interval-seconds", "RIPPLE_BENCH_SOAK_INTERVAL_SECONDS", 5));
     }
 
     private static String read(Map<String, String> flags, String key, String env, String fallback) {

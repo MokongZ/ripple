@@ -1,0 +1,128 @@
+name: RippleMQ CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+jobs:
+  verify-matrix:
+    name: Full Matrix & Release Rehearsal (PG 17 + MySQL 8.4 + Redis 7 + SQLite)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: rootpass
+          MYSQL_DATABASE: ripple
+          MYSQL_USER: ripple
+          MYSQL_PASSWORD: ripplepass
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u ripple -pripplepass"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+
+      - name: Install PostgreSQL 17 and MySQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common mysql-client
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Initialize MySQL schema
+        run: |
+          mysql -h 127.0.0.1 -P 3306 -u ripple -pripplepass ripple < ripple-storage-mysql/src/main/resources/ripple-mysql.sql
+
+      - name: Pre-populate Maven dependency cache
+        run: mvn -B -ntp dependency:go-offline || true
+
+      - name: Run full release rehearsal gate (Checkstyle, 0-skip tests, smoke BOM, SDK API check)
+        env:
+          RIPPLE_MYSQL_TEST_URL: jdbc:mysql://127.0.0.1:3306/ripple
+          RIPPLE_MYSQL_TEST_PASS: ripplepass
+          RIPPLE_REDIS_TEST_URL: redis://127.0.0.1:6379
+          RIPPLE_REDIS_TEST_PASS: ""
+        run: |
+          python3 release/rehearse.py 0.2.0-rc.1 --cache "$HOME/.m2/repository"
+
+  schema-upgrade:
+    name: Schema Idempotency & Incremental Upgrade Checks
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ripple
+          POSTGRES_PASSWORD: pgpass
+          POSTGRES_DB: ripple_upgrade
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ripple -d ripple_upgrade"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: rootpass
+          MYSQL_DATABASE: ripple_upgrade
+          MYSQL_USER: ripple
+          MYSQL_PASSWORD: ripplepass
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u ripple -pripplepass"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install DB clients
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client mysql-client
+
+      - name: Verify PostgreSQL ripple.sql idempotency
+        env:
+          PGPASSWORD: pgpass
+        run: |
+          psql -X -h 127.0.0.1 -p 5432 -U ripple -d ripple_upgrade -v ON_ERROR_STOP=1 -f ripple-storage-postgresql/src/main/resources/ripple.sql
+          psql -X -h 127.0.0.1 -p 5432 -U ripple -d ripple_upgrade -v ON_ERROR_STOP=1 -f ripple-storage-postgresql/src/main/resources/ripple.sql
+
+      - name: Verify MySQL incremental upgrade scripts
+        run: |
+          mysql -h 127.0.0.1 -P 3306 -u ripple -pripplepass ripple_upgrade <<'SQL'
+          CREATE TABLE ripple_catalog (topic VARCHAR(191) PRIMARY KEY, policy VARCHAR(16) NOT NULL DEFAULT 'FULL') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+          CREATE TABLE ripple_sub (topic VARCHAR(191), grp VARCHAR(255), PRIMARY KEY(topic, grp), FOREIGN KEY(topic) REFERENCES ripple_catalog(topic)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+          CREATE TABLE ripple_history (seq BIGINT AUTO_INCREMENT PRIMARY KEY, id CHAR(36) NOT NULL UNIQUE, topic VARCHAR(191) NOT NULL, body LONGTEXT, ordering VARCHAR(255), due BIGINT, sender TEXT, created BIGINT NOT NULL, headers LONGTEXT, INDEX(topic, seq)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+          CREATE TABLE ripple_events (seq BIGINT AUTO_INCREMENT PRIMARY KEY, id CHAR(36), grp VARCHAR(255), action TEXT, worker TEXT, stamp BIGINT, INDEX(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+          CREATE TABLE ripple_message_tx (tx_id VARCHAR(36) PRIMARY KEY, topic VARCHAR(191) NOT NULL, body LONGTEXT, order_key VARCHAR(255), due VARCHAR(40), headers LONGTEXT, next_check BIGINT, tx_state VARCHAR(16) NOT NULL, checks INTEGER NOT NULL, published_id VARCHAR(36), INDEX tx_due(topic,tx_state,next_check,tx_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+          SQL
+          mysql -h 127.0.0.1 -P 3306 -u ripple -pripplepass ripple_upgrade < ripple-storage-mysql/src/main/resources/upgrade-transaction-checks.sql
+          mysql -h 127.0.0.1 -P 3306 -u ripple -pripplepass ripple_upgrade < ripple-storage-mysql/src/main/resources/upgrade-phase13.sql
+          mysql -h 127.0.0.1 -P 3306 -u ripple -pripplepass ripple_upgrade < ripple-storage-mysql/src/main/resources/upgrade-phase15.sql

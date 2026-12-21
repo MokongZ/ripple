@@ -38,4 +38,23 @@ class BenchmarkTest {
         }
         assertEquals(10, results.size());
     }
+
+    @Test
+    void runsSoakModeWithConvergenceChecksOnSqlite(@TempDir Path dir) throws Exception {
+        Path db = dir.resolve("soak.db");
+        BenchmarkConfig config = BenchmarkConfig.parse(new String[]{
+                "--storage=file",
+                "--file=" + db,
+                "--mode=soak",
+                "--soak-seconds=3",
+                "--soak-interval-seconds=1",
+                "--batch=8",
+                "--consumers=2",
+                "--keys=4",
+                "--payload-bytes=64"
+        });
+        List<LatencyStats> results = new RippleBenchmark(config).run();
+        assertEquals(4, results.size());
+        assertTrue(results.get(2).items() > 0, "Expected soak messages consumed");
+    }
 }

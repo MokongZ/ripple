@@ -3,7 +3,7 @@
 Java 17 嵌入式消息队列，适配 Spring Boot 3.5。默认 Starter 使用 PostgreSQL，也可选择 MySQL 或单机 SQLite 文件。无需独立
 Broker、Redis 或 Quartz。
 
-[独立控制台](#独立控制台) · [统一版本管理](#统一版本管理) · [本地发版演练](release/README.md) · [验收记录](PLAN.md)
+[独立控制台](#独立控制台) · [统一版本管理](#统一版本管理) · [部署与运维指南](DEPLOYMENT.md) · [本地发版演练](release/README.md) · [验收记录](PLAN.md)
 
 ## 立即体验
 
