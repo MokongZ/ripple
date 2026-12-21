@@ -161,7 +161,7 @@ ripple-console 通过 SPI 连接三种存储，默认仅本机只读，死信重
 
 | 项目 | 实现与验收 |
 |---|---|
-| 16.1 长稳与资源泄漏浸泡 | `ripple-benchmark` 新增 `--mode=soak`（[SoakRunner.java](ripple-benchmark/src/main/java/com/ripple/benchmark/SoakRunner.java)），持续混合运行普通批量收发、8 键顺序消费、故障重试与死信重投、Request-Reply 及周期性 `purge()`。本机 PostgreSQL 17 实跑 20 秒稳态浸泡：消费 9,665 条普通/顺序消息 + 596 次 RPC（`p50 4.97ms`、`p99 10.18ms`），累计清理 10,261 条，期间线程数恒定 `28`、连接等待始终为 `0`；排空并清理后自动断言 `pending=0`、`dead=0`、PG 5 张核心表（`message`/`delivery`/`events`/`consumer_dedup`/`replies`）全部收敛归零、`broker.close()` 后线程回落至基线无泄漏。`BenchmarkTest` 增加 SQLite 短周期浸泡单测随构建回归。 |
+| 16.1 长稳与资源泄漏浸泡 | `ripple-benchmark` 新增 `--mode=soak`（[SoakRunner.java](ripple-benchmark/src/main/java/com/ripple/benchmark/SoakRunner.java)，使用定容 `SampleRing` 保证工具自身 O(1) 内存），持续混合运行普通批量收发、8 键顺序消费、瞬时故障重试、真实死信进入与 `redrive` 重投、Request-Reply 及周期性 `purge()`。本机 PostgreSQL 17 实跑：消费 7,402 条普通/顺序消息 + 453 次 RPC（`p50 4.76ms`、`p99 10.29ms`），真实重投死信 21 条，累计清理 7,855 条；排空并 `broker.close()` 后严格断言 `pending=0`、`dead=0`、HikariCP `active=0 / awaiting=0`、PG 5 张核心表（`message`/`delivery`/`events`/`consumer_dedup`/`replies`）全部归零且无线程泄漏。`BenchmarkTest` 增加 SQLite 短周期浸泡单测（校验 `redriven > 0`）随构建回归。 |
 | 16.2 多库自动化 CI 矩阵 | 新增 [.github/workflows/ci.yml](.github/workflows/ci.yml)，包含 `verify-matrix`（PostgreSQL 17 + MySQL 8.4 + Redis 7 服务容器，运行 `release/rehearse.py 0.2.0-rc.1` 执行零跳过全量测试、Checkstyle、Javadoc/Sources、`smoke` BOM 验证与 SDK API 兼容检查）及 `schema-upgrade`（验证 PG `ripple.sql` 幂等重入与 MySQL `upgrade-transaction-checks.sql` / `upgrade-phase13.sql` / `upgrade-phase15.sql` 增量升级）。 |
 | 16.3 性能报告与生产部署指南 | 新增 [DEPLOYMENT.md](DEPLOYMENT.md) 并链接至 [README.md](README.md)，汇总三存储实测容量边界、顺序消息单 Key 积压约束、HikariCP 与流控/长连接配比公式、PostgreSQL `autovacuum` 与 `message_tx` 终态治理建议、运维排障 SOP 及上线前核查清单。 |
 

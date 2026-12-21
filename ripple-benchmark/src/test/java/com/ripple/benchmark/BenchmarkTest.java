@@ -54,7 +54,8 @@ class BenchmarkTest {
                 "--payload-bytes=64"
         });
         List<LatencyStats> results = new RippleBenchmark(config).run();
-        assertEquals(4, results.size());
+        assertEquals(5, results.size());
         assertTrue(results.get(2).items() > 0, "Expected soak messages consumed");
+        assertTrue(results.get(4).items() > 0, "Expected soak DLQ redrive exercised");
     }
 }

@@ -30,10 +30,11 @@ jobs:
         ports:
           - 6379:6379
         options: >-
-          --health-cmd="redis-cli ping"
+          --health-cmd="redis-cli -a redispass ping"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
+        command: ["redis-server", "--requirepass", "redispass"]
     steps:
       - uses: actions/checkout@v4
 
@@ -64,9 +65,10 @@ jobs:
           RIPPLE_MYSQL_TEST_URL: jdbc:mysql://127.0.0.1:3306/ripple
           RIPPLE_MYSQL_TEST_PASS: ripplepass
           RIPPLE_REDIS_TEST_URL: redis://127.0.0.1:6379
-          RIPPLE_REDIS_TEST_PASS: ""
+          RIPPLE_REDIS_TEST_PASS: redispass
         run: |
-          python3 release/rehearse.py 0.2.0-rc.1 --cache "$HOME/.m2/repository"
+          RC_VERSION="$(python3 -c 'import xml.etree.ElementTree as ET; v = ET.parse("pom.xml").getroot().findtext("{http://maven.apache.org/POM/4.0.0}version"); print(v.removesuffix("-SNAPSHOT") + "-rc.1")')"
+          python3 release/rehearse.py "$RC_VERSION" --cache "$HOME/.m2/repository"
 
   schema-upgrade:
     name: Schema Idempotency & Incremental Upgrade Checks
@@ -126,3 +128,11 @@ jobs:
           mysql -h 127.0.0.1 -P 3306 -u ripple -pripplepass ripple_upgrade < ripple-storage-mysql/src/main/resources/upgrade-transaction-checks.sql
           mysql -h 127.0.0.1 -P 3306 -u ripple -pripplepass ripple_upgrade < ripple-storage-mysql/src/main/resources/upgrade-phase13.sql
           mysql -h 127.0.0.1 -P 3306 -u ripple -pripplepass ripple_upgrade < ripple-storage-mysql/src/main/resources/upgrade-phase15.sql
+          mysql -h 127.0.0.1 -P 3306 -u ripple -pripplepass -N -B ripple_upgrade -e "
+            SELECT CASE WHEN
+              (SELECT count(*) FROM information_schema.columns WHERE table_schema='ripple_upgrade' AND table_name='ripple_message_tx' AND column_name IN ('prepared_at','check_base')) = 2
+              AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='ripple_upgrade' AND table_name='ripple_sub' AND column_name='contract') = 1
+              AND (SELECT count(*) FROM information_schema.tables WHERE table_schema='ripple_upgrade' AND table_name='ripple_replies') = 1
+              AND (SELECT count(*) FROM information_schema.statistics WHERE table_schema='ripple_upgrade' AND table_name='ripple_history' AND index_name='history_created') >= 1
+              AND (SELECT count(*) FROM information_schema.statistics WHERE table_schema='ripple_upgrade' AND table_name='ripple_events' AND index_name='events_stamp') >= 1
+            THEN 'UPGRADE_OK' ELSE 'UPGRADE_MISMATCH' END;" | grep -qx 'UPGRADE_OK'

@@ -15,18 +15,20 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class SoakRunner {
+    private static final int MAX_SAMPLES = 100_000;
     private final BenchmarkConfig config;
     private final DefaultBroker broker;
     private final RippleTemplate template;
@@ -59,11 +61,12 @@ final class SoakRunner {
         AtomicLong ordConsumed = new AtomicLong();
         AtomicLong rpcCompleted = new AtomicLong();
         AtomicLong totalPurged = new AtomicLong();
-        AtomicInteger injectedFailures = new AtomicInteger();
+        AtomicLong totalRedriven = new AtomicLong();
         AtomicBoolean running = new AtomicBoolean(true);
+        Set<UUID> redrivenIds = ConcurrentHashMap.newKeySet();
 
-        List<Long> sendSamples = Collections.synchronizedList(new ArrayList<>());
-        List<Long> rpcSamples = Collections.synchronizedList(new ArrayList<>());
+        SampleRing sendSamples = new SampleRing(MAX_SAMPLES);
+        SampleRing rpcSamples = new SampleRing(MAX_SAMPLES);
 
         DefaultBroker.Subscription stdSub = broker.subscribe(
                 stdTopic,
@@ -83,8 +86,11 @@ final class SoakRunner {
                 Duration.ofMillis(50),
                 1,
                 delivery -> {
-                    if (delivery.message().payload().startsWith("fail:") && delivery.attempt() == 1) {
-                        injectedFailures.incrementAndGet();
+                    String body = delivery.message().payload();
+                    if (body.startsWith("dead:") && !redrivenIds.contains(delivery.id())) {
+                        throw new IllegalStateException("Injected DLQ soak failure");
+                    }
+                    if (body.startsWith("fail:") && delivery.attempt() == 1) {
                         throw new IllegalStateException("Injected transient soak failure");
                     }
                     ordConsumed.incrementAndGet();
@@ -113,7 +119,7 @@ final class SoakRunner {
                     }
                     long opStart = System.nanoTime();
                     template.sendBatch(batch);
-                    sendSamples.add(System.nanoTime() - opStart);
+                    sendSamples.record(System.nanoTime() - opStart);
                     stdProduced.addAndGet(batchSize);
                     Thread.sleep(20);
                 }
@@ -123,7 +129,14 @@ final class SoakRunner {
                 long seq = 0L;
                 while (running.get() && System.currentTimeMillis() < deadlineMillis) {
                     long current = seq++;
-                    String body = (current % 40 == 0) ? "fail:" + current : "ok:" + current;
+                    String body;
+                    if (current % 60 == 0) {
+                        body = "dead:" + current;
+                    } else if (current % 30 == 0) {
+                        body = "fail:" + current;
+                    } else {
+                        body = "ok:" + current;
+                    }
                     template.send(new Message(ordTopic, body).ordered("k" + (current % keyCount)));
                     ordProduced.incrementAndGet();
                     Thread.sleep(10);
@@ -137,7 +150,7 @@ final class SoakRunner {
                     if (!"pong".equals(reply)) {
                         throw new IllegalStateException("Unexpected soak reply: " + reply);
                     }
-                    rpcSamples.add(System.nanoTime() - opStart);
+                    rpcSamples.record(System.nanoTime() - opStart);
                     rpcCompleted.incrementAndGet();
                     Thread.sleep(25);
                 }
@@ -148,11 +161,12 @@ final class SoakRunner {
             while (System.currentTimeMillis() < deadlineMillis) {
                 long remaining = deadlineMillis - System.currentTimeMillis();
                 Thread.sleep(Math.min(intervalMillis, Math.max(50L, remaining)));
-                redriveAll(ordTopic, "g0");
+                totalRedriven.addAndGet(redriveAll(ordTopic, "g0", redrivenIds));
                 int purged = storage.purge(Instant.now().minusSeconds(1));
                 totalPurged.addAndGet(purged);
                 logSample(++sampleIndex, startNanos, stdProduced.get() + ordProduced.get(),
-                        stdConsumed.get() + ordConsumed.get(), rpcCompleted.get(), totalPurged.get(),
+                        stdConsumed.get() + ordConsumed.get(), rpcCompleted.get(),
+                        totalRedriven.get(), totalPurged.get(),
                         storage.pending(stdTopic, "g0", false) + storage.pending(ordTopic, "g0", false),
                         storage.pending(ordTopic, "g0", true));
             }
@@ -162,7 +176,7 @@ final class SoakRunner {
             rpcCaller.get();
 
             waitForDrain(stdTopic, ordTopic, rpcTopic, stdProduced.get(), ordProduced.get(),
-                    stdConsumed, ordConsumed);
+                    stdConsumed, ordConsumed, redrivenIds, totalRedriven);
         } finally {
             running.set(false);
             producers.shutdownNow();
@@ -172,15 +186,16 @@ final class SoakRunner {
         }
 
         totalPurged.addAndGet(storage.purge(Instant.now().plusSeconds(1)));
-        verifyConverged(stdTopic, ordTopic, rpcTopic);
+        verifyConverged(stdTopic, ordTopic, rpcTopic, totalRedriven.get());
 
         long elapsed = System.nanoTime() - startNanos;
         List<LatencyStats> stats = new ArrayList<>();
-        stats.add(LatencyStats.of("soak-send-batch", stdProduced.get(), elapsed, toArray(sendSamples)));
-        stats.add(LatencyStats.of("soak-rpc", rpcCompleted.get(), elapsed, toArray(rpcSamples)));
+        stats.add(LatencyStats.of("soak-send-batch", stdProduced.get(), elapsed, sendSamples.snapshot()));
+        stats.add(LatencyStats.of("soak-rpc", rpcCompleted.get(), elapsed, rpcSamples.snapshot()));
         stats.add(LatencyStats.of("soak-total-consumed",
                 stdConsumed.get() + ordConsumed.get(), elapsed, new long[]{elapsed}));
         stats.add(LatencyStats.of("soak-total-purged", totalPurged.get(), elapsed, new long[]{elapsed}));
+        stats.add(LatencyStats.of("soak-dlq-redriven", totalRedriven.get(), elapsed, new long[]{elapsed}));
         return stats;
     }
 
@@ -191,10 +206,12 @@ final class SoakRunner {
             long expectedStd,
             long expectedOrd,
             AtomicLong stdConsumed,
-            AtomicLong ordConsumed) throws InterruptedException {
+            AtomicLong ordConsumed,
+            Set<UUID> redrivenIds,
+            AtomicLong totalRedriven) throws InterruptedException {
         long deadline = System.currentTimeMillis() + 30_000L;
         while (System.currentTimeMillis() < deadline) {
-            redriveAll(ordTopic, "g0");
+            totalRedriven.addAndGet(redriveAll(ordTopic, "g0", redrivenIds));
             long pending = storage.pending(stdTopic, "g0", false)
                     + storage.pending(ordTopic, "g0", false)
                     + storage.pending(rpcTopic, "responder", false);
@@ -212,14 +229,22 @@ final class SoakRunner {
                 + " ord=" + ordConsumed.get() + "/" + expectedOrd);
     }
 
-    private void redriveAll(String topic, String group) {
+    private int redriveAll(String topic, String group, Set<UUID> redrivenIds) {
         List<UUID> dead = storage.deadLetters(topic, group, 100);
+        int count = 0;
         for (UUID id : dead) {
-            storage.redrive(id, group);
+            redrivenIds.add(id);
+            if (storage.redrive(id, group)) {
+                count++;
+            }
         }
+        return count;
     }
 
-    private void verifyConverged(String stdTopic, String ordTopic, String rpcTopic) throws Exception {
+    private void verifyConverged(String stdTopic, String ordTopic, String rpcTopic, long redriven) throws Exception {
+        if (redriven < 1L) {
+            throw new IllegalStateException("Expected at least one DLQ redrive during soak");
+        }
         long pending = storage.pending(stdTopic, "g0", false)
                 + storage.pending(ordTopic, "g0", false)
                 + storage.pending(rpcTopic, "responder", false);
@@ -230,11 +255,6 @@ final class SoakRunner {
             throw new IllegalStateException("Soak left residual deliveries: pending=" + pending + " dead=" + dead);
         }
         if (dataSource != null) {
-            HikariPoolMXBean pool = dataSource.getHikariPoolMXBean();
-            if (pool != null && (pool.getActiveConnections() > 1 || pool.getThreadsAwaitingConnection() > 0)) {
-                throw new IllegalStateException("HikariCP connection leak suspected: active="
-                        + pool.getActiveConnections() + " awaiting=" + pool.getThreadsAwaitingConnection());
-            }
             verifyJdbcTablesEmpty();
         }
     }
@@ -265,6 +285,7 @@ final class SoakRunner {
             long produced,
             long consumed,
             long rpc,
+            long redriven,
             long purged,
             long pending,
             long dead) {
@@ -280,15 +301,29 @@ final class SoakRunner {
         double elapsedSec = (System.nanoTime() - startNanos) / 1_000_000_000.0;
         System.out.printf(
                 Locale.ROOT,
-                "SOAK[%d] t=%.1fs produced=%d consumed=%d rpc=%d purged=%d pending=%d dead=%d heap=%dMB threads=%d%s%n",
-                index, elapsedSec, produced, consumed, rpc, purged, pending, dead, heapMb, threads, poolInfo);
+                "SOAK[%d] t=%.1fs produced=%d consumed=%d rpc=%d redriven=%d purged=%d pending=%d dead=%d heap=%dMB threads=%d%s%n",
+                index, elapsedSec, produced, consumed, rpc, redriven, purged, pending, dead, heapMb, threads, poolInfo);
     }
 
-    private static long[] toArray(List<Long> values) {
-        long[] array = new long[values.size()];
-        for (int i = 0; i < values.size(); i++) {
-            array[i] = values.get(i);
+    private static final class SampleRing {
+        private final long[] ring;
+        private int cursor;
+        private int size;
+
+        SampleRing(int capacity) {
+            this.ring = new long[capacity];
         }
-        return array;
+
+        synchronized void record(long value) {
+            ring[cursor] = value;
+            cursor = (cursor + 1) % ring.length;
+            if (size < ring.length) {
+                size++;
+            }
+        }
+
+        synchronized long[] snapshot() {
+            return Arrays.copyOf(ring, size);
+        }
     }
 }

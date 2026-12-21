@@ -87,6 +87,9 @@ public final class RippleBenchmark {
             return List.copyOf(results);
         } finally {
             broker.close();
+            if ("soak".equals(config.mode()) && dataSource != null) {
+                verifyNoConnectionLeak(dataSource);
+            }
             if (storage instanceof AutoCloseable closeable) {
                 closeable.close();
             }
@@ -294,6 +297,22 @@ public final class RippleBenchmark {
         int removed = storage.purge(Instant.now().plusSeconds(1));
         long elapsed = System.nanoTime() - start;
         return LatencyStats.of(name, removed, elapsed, new long[]{elapsed});
+    }
+
+    private static void verifyNoConnectionLeak(HikariDataSource dataSource) throws InterruptedException {
+        HikariPoolMXBean pool = dataSource.getHikariPoolMXBean();
+        if (pool == null) {
+            return;
+        }
+        long deadline = System.currentTimeMillis() + 3_000L;
+        while ((pool.getActiveConnections() > 0 || pool.getThreadsAwaitingConnection() > 0)
+                && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+        }
+        if (pool.getActiveConnections() != 0 || pool.getThreadsAwaitingConnection() != 0) {
+            throw new IllegalStateException("HikariCP connection leak after broker close: active="
+                    + pool.getActiveConnections() + " awaiting=" + pool.getThreadsAwaitingConnection());
+        }
     }
 
     private static void verifyNoThreadLeak(int baselineThreads) throws InterruptedException {
