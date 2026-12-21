@@ -38,6 +38,8 @@ public final class AdminContract {
         assertEquals(new RippleAdmin.Metadata(entry.offset(), id, topic, entry.created(), id.toString()),
                 metadata);
         assertEquals(List.of(metadata), admin.metadata(topic, entry.offset(), 1));
+        assertEquals(List.of(metadata), admin.byTraceId(topic, id.toString(), 0, 1));
+        assertTrue(admin.byTraceId(topic, tail.toString(), 0, 1).isEmpty());
         assertEquals(tail, admin.metadata(topic, entry.offset() + 1, 1).get(0).id());
         assertEquals(trace, admin.metadata(tail).orElseThrow().traceId());
         assertTrue(admin.metadata(UUID.randomUUID()).isEmpty());

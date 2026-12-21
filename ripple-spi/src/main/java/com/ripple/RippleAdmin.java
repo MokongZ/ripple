@@ -42,6 +42,22 @@ public interface RippleAdmin {
         return find(id).map(Metadata::from);
     }
 
+    default ReplyStore replies() {
+        throw new UnsupportedOperationException("Request/reply unavailable");
+    }
+
+    default List<Metadata> byBusinessKey(String topic, String key, long from, int limit) {
+        throw new UnsupportedOperationException("Business key lookup unavailable");
+    }
+
+    default List<Metadata> byTraceId(String topic, String traceId, long from, int limit) {
+        throw new UnsupportedOperationException("Trace lookup unavailable");
+    }
+
+    default int resetAt(String topic, String group, Instant time) {
+        throw new UnsupportedOperationException("Time reset unavailable");
+    }
+
     int resetTopic(String topic, long from);
 
     int reset(String topic, String group, long from);

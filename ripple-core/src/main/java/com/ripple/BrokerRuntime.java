@@ -9,6 +9,7 @@ import java.util.concurrent.*;
 /** Lifecycle calls are serialized by DefaultBroker. Subscription handles may close independently. */
 final class BrokerRuntime {
     private static final System.Logger LOG = System.getLogger(BrokerRuntime.class.getName());
+    private final FlowControl flow;
     private final StorageEngine storage;
     private final String instance;
     private final boolean notifications;
@@ -22,7 +23,8 @@ final class BrokerRuntime {
     private boolean started;
 
     BrokerRuntime(StorageEngine storage, String instance, boolean notifications, long retention,
-                  BrokerTiming timing, int maxInFlight) {
+                  BrokerTiming timing, int maxInFlight, FlowControl flow) {
+        this.flow = flow;
         this.storage = storage;
         this.instance = instance;
         this.notifications = notifications;
@@ -80,8 +82,22 @@ final class BrokerRuntime {
         return timers;
     }
 
+    int resize(String topic, String group, int threads) {
+        SubscriptionPool.validate(threads);
+        int changed = 0;
+        for (Subscription client : clients.values()) {
+            if (client.worker.topic().equals(topic) && client.worker.group().equals(group)
+                    && client.pool.resize(threads)) {
+                changed++;
+            }
+        }
+        return changed;
+    }
+
     Subscription attach(RippleWorker worker, int threads) {
-        storage.subscribe(worker.topic(), worker.group());
+        String contract = worker.handler() instanceof DeliveryHandler handler
+                ? handler.subscriptionContract() : "";
+        storage.subscribe(worker.topic(), worker.group(), contract);
         if (notifications && listener == null) {
             listener = storage.listen(() -> clients.values().forEach(Subscription::wake));
         }
@@ -122,12 +138,12 @@ final class BrokerRuntime {
         private final UUID id = UUID.randomUUID();
         private final RippleWorker worker;
         private final String group;
-        private final SubscriptionPool pool;
+        final SubscriptionPool pool;
 
         private Subscription(RippleWorker worker, int threads) {
             this.worker = worker;
             group = worker.group();
-            pool = new SubscriptionPool(worker, threads, timing, capacity);
+            pool = new SubscriptionPool(worker, threads, timing, capacity, flow);
         }
 
         boolean isRunning() {

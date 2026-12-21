@@ -1,5 +1,6 @@
 package com.ripple;
 
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
 
 import java.time.Duration;
@@ -8,7 +9,7 @@ import java.time.Duration;
 record RippleSettings(String storageType, String instance, int maxBytes, boolean notifications,
                       long retention, RippleAdmin.Rule rule, BrokerTiming timing, int maxInFlight,
                       boolean autoCreate, int retries, long pollMillis, long retryMillis,
-                      int maxChecks, long metricsInterval) {
+                      int maxChecks, long metricsInterval, SendPolicy sendPolicy, FlowPolicy flow, int reserveConnections) {
     static RippleSettings read(Environment env) {
         Reader reader = new Reader(env);
         BrokerTiming timing = new BrokerTiming(
@@ -29,10 +30,22 @@ record RippleSettings(String storageType, String instance, int maxBytes, boolean
                 reader.positive("transaction.poll-millis", 1000),
                 reader.range("transaction.retry-millis", 30000, 1, Long.MAX_VALUE / 2),
                 reader.integer("transaction.max-checks", 0, 0),
-                reader.positive("metrics.interval-millis", 15000));
+                reader.positive("metrics.interval-millis", 15000),
+                new SendPolicy(reader.integer("producer.max-retries", 0, 0),
+                        reader.millis("producer.retry-backoff-millis", 100),
+                        reader.millis("producer.send-timeout-millis", 0)),
+                reader.flow(), reader.integer("flow.reserve-connections", 0, 0));
     }
 
     private record Reader(Environment env) {
+        FlowPolicy flow() {
+            try {
+                return Binder.get(env).bind("ripple.flow", FlowPolicy.class).orElse(FlowPolicy.UNLIMITED);
+            } catch (RuntimeException failure) {
+                throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Invalid ripple.flow", failure);
+            }
+        }
+
         <T> T value(String key, Class<T> type, T fallback) {
             try {
                 return env.getProperty("ripple." + key, type, fallback);
@@ -57,6 +70,10 @@ record RippleSettings(String storageType, String instance, int maxBytes, boolean
 
         long positive(String key, long fallback) {
             return range(key, fallback, 1, Long.MAX_VALUE);
+        }
+
+        Duration millis(String key, long fallback) {
+            return Duration.ofMillis(range(key, fallback, 0, Long.MAX_VALUE / 1000000));
         }
 
         Duration seconds(String key, long fallback) {

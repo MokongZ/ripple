@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -160,14 +161,24 @@ public final class Console implements AutoCloseable {
             case "/api/overview" -> Map.of("topics", admin.topics(), "writable", writable, "decisions", decisions,
                     "clients", admin.clients(Instant.now().minusSeconds(60)));
             case "/api/groups" -> admin.groups(required(params, "topic"));
-            case "/api/messages" -> admin.metadata(required(params, "topic"),
-                    Long.parseLong(params.getOrDefault("from", "0")), 25).stream()
+            case "/api/messages" -> history(admin, params).stream()
                     .map(this::metadata).toList();
             case "/api/message" -> admin.metadata(UUID.fromString(required(params, "id")))
                     .map(entry -> Map.of("entry", metadata(entry), "trace", admin.trace(entry.id())))
                     .orElse(null);
             case "/api/dead" -> store.deadLetters(required(params, "topic"), required(params, "group"), 100);
             default -> null;
+        };
+    }
+
+    private List<RippleAdmin.Metadata> history(RippleAdmin admin, Map<String, String> params) {
+        String topic = required(params, "topic");
+        long from = Long.parseLong(params.getOrDefault("from", "0"));
+        return switch (params.getOrDefault("field", "")) {
+            case "" -> admin.metadata(topic, from, 25);
+            case "businessKey" -> admin.byBusinessKey(topic, required(params, "value"), from, 25);
+            case "traceId" -> admin.byTraceId(topic, required(params, "value"), from, 25);
+            default -> throw new IllegalArgumentException("Unsupported search field");
         };
     }
 

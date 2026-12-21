@@ -14,6 +14,22 @@ public interface StorageEngine {
     /** Subscriptions apply to future messages only. */
     void subscribe(String topic, String group);
 
+    /** Create a durable group without committing to a consumer filter. */
+    default void provision(String topic, String group) {
+        subscribe(topic, group);
+    }
+
+    default void subscribe(String topic, String group, String contract) {
+        if (!contract.isEmpty()) {
+            throw new UnsupportedOperationException("Persistent subscription contracts unavailable");
+        }
+        subscribe(topic, group);
+    }
+
+    default boolean inTransaction() {
+        return false;
+    }
+
     UUID append(Message message);
 
     default MessageTransactions transactions() {

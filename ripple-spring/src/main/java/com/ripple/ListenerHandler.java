@@ -9,12 +9,17 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 record ListenerHandler(RippleListener annotation, DefaultBroker broker, DeliveryChecks checks,
-                       ListenerInvoker invoker, TransactionTemplate tx) implements DeliveryHandler {
+                       ListenerInvoker invoker, TransactionTemplate tx, MessageFilter filter) implements DeliveryHandler {
     static ListenerHandler create(RippleListener annotation, DefaultBroker broker, DeliveryChecks checks,
                                   ListenerInvoker invoker, ApplicationContext context) {
         TransactionTemplate tx = annotation.transactional() || annotation.idempotent()
                 ? transaction(context, broker) : null;
-        return new ListenerHandler(annotation, broker, checks, invoker, tx);
+        return new ListenerHandler(annotation, broker, checks, invoker, tx, MessageFilter.compile(annotation));
+    }
+
+    @Override
+    public String subscriptionContract() {
+        return filter.contract();
     }
 
     public boolean acknowledges() {
@@ -42,8 +47,7 @@ record ListenerHandler(RippleListener annotation, DefaultBroker broker, Delivery
     }
 
     private void invoke(StorageEngine.Delivery d) {
-        if (!annotation.tag().isEmpty()
-            && !annotation.tag().equals(d.message().headers().get("tag"))) {
+        if (!filter.matches(d.message())) {
             return;
         }
         if (annotation.idempotent() && !broker.storage().beginConsumption(

@@ -9,9 +9,71 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class StoreContract {
+    private static void verifyFeatures(StorageEngine store) {
+        String topic = "advanced";
+        store.provision(topic, "a");
+        store.subscribe(topic, "a", "filter");
+        store.subscribe(topic, "a", "filter");
+        assertEquals(RippleFailure.Code.SUBSCRIPTION_CONFLICT, assertThrows(RippleException.class,
+                () -> store.subscribe(topic, "a", "different")).code());
+        assertTrue(store.admin().deleteGroup(topic, "a"));
+        RippleTemplate template = new RippleTemplate(store);
+        RippleConsumer consumer = template.consumer(topic, "a");
+        String key = "item&x=1+%";
+        UUID id = template.send(new Message(topic, "v").businessKey(key).header("traceId", key));
+        RippleAdmin admin = store.admin();
+        assertEquals(id, admin.byBusinessKey(topic, key, 0, 1).get(0).id());
+        assertEquals(id, admin.byTraceId(topic, key, 0, 1).get(0).id());
+        assertTrue(admin.byTraceId(topic, "item", 0, 1).isEmpty());
+        Duration lease = Duration.ofSeconds(10);
+        StorageEngine.Delivery first = consumer.receive(1, lease).get(0);
+        assertTrue(consumer.renew(first, lease));
+        assertTrue(consumer.retry(first));
+        StorageEngine.Delivery second = consumer.receive(1, lease).get(0);
+        assertFalse(consumer.ack(first));
+        assertTrue(consumer.ack(second));
+        assertEquals(1, admin.resetAt(topic, "a", Instant.EPOCH));
+        assertEquals(0, admin.resetAt(topic, "a", Instant.now().plusSeconds(60)));
+        ReplyStore replies = admin.replies();
+        replies.reserve(id, System.currentTimeMillis() + 10000);
+        assertTrue(replies.respond(id, "ok"));
+        assertFalse(replies.respond(id, "second"));
+        assertEquals("ok", replies.read(id).orElseThrow());
+        replies.release(id);
+        assertTrue(replies.read(id).isEmpty());
+    }
+
+    private static void verifyConcurrentContracts(StorageEngine store) throws Exception {
+        String topic = "registration-race";
+        store.provision(topic, "g");
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<Boolean>> results = new ArrayList<>();
+            for (String filter : List.of("one", "two")) {
+                results.add(pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    try {
+                        store.subscribe(topic, "g", filter);
+                        return true;
+                    } catch (RippleException failure) {
+                        assertEquals(RippleFailure.Code.SUBSCRIPTION_CONFLICT, failure.code());
+                        return false;
+                    }
+                }));
+            }
+            assertNotEquals(results.get(0).get(10, TimeUnit.SECONDS),
+                    results.get(1).get(10, TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     public static void verify(StorageEngine s) throws Exception {
         Duration lease = Duration.ofSeconds(10);
         RippleTemplate api = new RippleTemplate(s);
+        verifyFeatures(s);
+        verifyConcurrentContracts(s);
         String topic = "contract";
         s.subscribe(topic, "a");
         s.subscribe(topic, "b");

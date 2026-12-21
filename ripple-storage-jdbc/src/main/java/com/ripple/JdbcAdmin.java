@@ -1,5 +1,7 @@
 package com.ripple;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.time.Instant;
 import java.util.*;
@@ -157,12 +159,12 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     private Entry entry(ResultSet r) throws SQLException {
         Message m =
-                new Message(
+                JdbcPayload.decode(
                         r.getString("topic"),
                         r.getString("body"),
                         r.getString("ordering"),
                         r.getObject("due") == null ? null : Instant.ofEpochMilli(r.getLong("due")),
-                        Message.decode(r.getString("headers")));
+                        r.getString("headers"));
         return new Entry(
                 r.getLong("seq"),
                 UUID.fromString(r.getString("id")),
@@ -216,6 +218,53 @@ public abstract class JdbcAdmin implements RippleAdmin {
                 .findFirst();
     }
 
+    @Override
+    public ReplyStore replies() {
+        return new JdbcReplies(this, prefix + "replies");
+    }
+
+    @Override
+    public List<Metadata> byBusinessKey(String topic, String key, long from, int limit) {
+        return search(topic, "ripple.businessKey", key, from, limit);
+    }
+
+    @Override
+    public List<Metadata> byTraceId(String topic, String traceId, long from, int limit) {
+        return search(topic, "traceId", traceId, from, limit);
+    }
+
+    private List<Metadata> search(String topic, String name, String value, long from, int limit) {
+        validateLimit(limit);
+        String needle = "&" + name + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8) + "&";
+        String match = switch (prefix) {
+            case "ripple." -> "strpos('&'||headers||'&',?)>0";
+            case "ripple_" -> "LOCATE(BINARY ?,CONCAT('&',headers,'&'))>0";
+            default -> "instr('&'||headers||'&',?)>0";
+        };
+        String base = metadataQuery() + " WHERE topic=? AND seq>=? AND ";
+        String order = " ORDER BY seq LIMIT ?";
+        if (name.equals("traceId") && value.length() == 36) {
+            UUID fallback = null;
+            try {
+                fallback = UUID.fromString(value);
+            } catch (IllegalArgumentException ignored) {
+                // Explicit traces are arbitrary strings.
+            }
+            if (fallback != null && fallback.toString().equals(value)) {
+                String predicate = "(" + match + " OR (id=? AND " + HistoryProjection.trace(prefix)
+                        + " IS NULL))";
+                return list(base + predicate + order, this::metadata,
+                        topic, from, needle, idParameter(fallback), limit);
+            }
+        }
+        return list(base + match + order, this::metadata, topic, from, needle, limit);
+    }
+
+    @Override
+    public int resetAt(String topic, String group, Instant time) {
+        return resetFrom(topic, group, 0, Objects.requireNonNull(time));
+    }
+
     public int resetTopic(String topic, long from) {
         if (from < 0) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative offset");
@@ -241,6 +290,10 @@ public abstract class JdbcAdmin implements RippleAdmin {
     }
 
     public int reset(String topic, String group, long from) {
+        return resetFrom(topic, group, from, null);
+    }
+
+    private int resetFrom(String topic, String group, long from, Instant time) {
         if (from < 0) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative offset");
         }
@@ -255,7 +308,22 @@ public abstract class JdbcAdmin implements RippleAdmin {
                     }
                 }
             }
-            return resetLocked(c, topic, group, from);
+            if (time == null) {
+                return resetLocked(c, topic, group, from);
+            }
+            long offset;
+            try (PreparedStatement query = c.prepareStatement(
+                    sql("SELECT min(seq) FROM #history WHERE topic=? AND created>=?"))) {
+                bind(query, topic, time.toEpochMilli());
+                try (ResultSet row = query.executeQuery()) {
+                    row.next();
+                    offset = row.getLong(1);
+                    if (row.wasNull()) {
+                        offset = Long.MAX_VALUE;
+                    }
+                }
+            }
+            return resetLocked(c, topic, group, offset);
         });
     }
 

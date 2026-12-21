@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS ripple_sub
 ), grp VARCHAR
 (
     255
-), PRIMARY KEY
+), contract TEXT, PRIMARY KEY
 (
     topic,
     grp
@@ -215,3 +215,7 @@ INSERT INTO ripple_consumer_dedup(topic,scope_key,dedup_key,id,recorded_at)
 SELECT topic,scope_key,dedup_key,id,UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000
 FROM ripple_dedup WHERE scope_key LIKE 'C%'
 ON DUPLICATE KEY UPDATE recorded_at=ripple_consumer_dedup.recorded_at;
+
+CREATE TABLE IF NOT EXISTS ripple_replies (
+    id CHAR(36) PRIMARY KEY, expires BIGINT NOT NULL, body LONGTEXT, INDEX reply_expiry(expires)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

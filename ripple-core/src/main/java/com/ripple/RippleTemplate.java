@@ -17,9 +17,58 @@ public record RippleTemplate(DefaultBroker broker) {
         return broker.storage();
     }
 
+    public RippleConsumer consumer(String topic, String group) {
+        return new RippleConsumer(broker, topic, group);
+    }
+
+    public String request(Message message, Duration timeout) {
+        broker.checkRead();
+        broker.validateWrite(message);
+        if (storage().inTransaction() || timeout.toMillis() < 1 || message.businessKey() != null) {
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT,
+                    "Request requires a positive timeout, no business key and no outer transaction");
+        }
+        UUID id = UUID.randomUUID();
+        long deadline = Math.addExact(System.currentTimeMillis(), timeout.toMillis());
+        ReplyStore replies = storage().admin().replies();
+        replies.reserve(id, deadline);
+        try {
+            send(message.header("ripple.replyId", id.toString()));
+            while (System.currentTimeMillis() < deadline) {
+                Optional<String> answer = replies.read(id);
+                if (answer.isPresent()) {
+                    return answer.get();
+                }
+                Thread.sleep(Math.max(1, Math.min(25, deadline - System.currentTimeMillis())));
+            }
+            throw new RippleException(RippleFailure.Code.TIMEOUT, "Reply timed out");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new RippleException(RippleFailure.Code.DELIVERY, "Request interrupted", interrupted);
+        } finally {
+            replies.release(id);
+        }
+    }
+
+    public CompletableFuture<String> requestAsync(Message message, Duration timeout, Executor executor) {
+        Message snapshot = RippleTrace.inherit(message);
+        return broker.flow().submit(executor, 1, () -> request(snapshot, timeout));
+    }
+
+    public boolean reply(StorageEngine.Delivery request, String body) {
+        String id = request.message().headers().get("ripple.replyId");
+        if (id == null) {
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Missing reply ID");
+        }
+        broker.validateWrite(new Message(request.message().topic(), body));
+        return storage().admin().replies().respond(UUID.fromString(id), body);
+    }
+
     public UUID prepare(Message message, Duration checkAfter) {
         broker.validateWrite(message);
-        return storage().transactions().prepare(RippleTrace.inherit(message), checkAfter);
+        Message snapshot = RippleTrace.inherit(message);
+        return broker.flow().write(broker.flow().admit(List.of(snapshot)),
+                () -> storage().transactions().prepare(snapshot, checkAfter));
     }
 
     public UUID commit(UUID transactionId) {
@@ -77,7 +126,7 @@ public record RippleTemplate(DefaultBroker broker) {
 
     public CompletableFuture<UUID> sendAsync(Message message, Executor executor) {
         Message snapshot = RippleTrace.inherit(message);
-        return CompletableFuture.supplyAsync(() -> send(snapshot), executor);
+        return broker.flow().submit(executor, 1, () -> send(snapshot));
     }
 
     public List<UUID> sendBatch(List<Message> messages) {
@@ -86,7 +135,7 @@ public record RippleTemplate(DefaultBroker broker) {
 
     public CompletableFuture<List<UUID>> sendBatchAsync(List<Message> messages, Executor executor) {
         List<Message> snapshot = messages.stream().map(RippleTrace::inherit).toList();
-        return CompletableFuture.supplyAsync(() -> sendBatch(snapshot), executor);
+        return broker.flow().submit(executor, snapshot.size(), () -> sendBatch(snapshot));
     }
 
     public boolean cancel(UUID id, String group) {

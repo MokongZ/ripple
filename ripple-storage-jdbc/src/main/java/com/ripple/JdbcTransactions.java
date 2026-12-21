@@ -18,7 +18,10 @@ abstract class JdbcTransactions implements MessageTransactions {
     private final String table;
     private final String lock;
 
-    JdbcTransactions(String table, boolean sqlite) {
+    private final int compressionThreshold;
+
+    JdbcTransactions(String table, boolean sqlite, int compressionThreshold) {
+        this.compressionThreshold = compressionThreshold;
         this.table = table;
         this.lock = sqlite ? "" : " FOR UPDATE";
     }
@@ -56,10 +59,11 @@ abstract class JdbcTransactions implements MessageTransactions {
             try (PreparedStatement s = c.prepareStatement(sql)) {
                 s.setString(1, id.toString());
                 s.setString(2, message.topic());
-                s.setString(3, message.payload());
+                JdbcPayload payload = JdbcPayload.encode(message, compressionThreshold);
+                s.setString(3, payload.body());
                 s.setString(4, message.orderKey());
                 s.setString(5, message.deliverAt() == null ? null : message.deliverAt().toString());
-                s.setString(6, message.encodedHeaders());
+                s.setString(6, payload.headers());
                 s.setLong(7, deadline(checkAfter));
                 s.setLong(8, System.currentTimeMillis());
                 s.executeUpdate();
@@ -153,8 +157,8 @@ abstract class JdbcTransactions implements MessageTransactions {
 
     private Message message(ResultSet row) throws SQLException {
         String due = row.getString("due");
-        return new Message(row.getString("topic"), row.getString("body"), row.getString("order_key"),
-                due == null ? null : Instant.parse(due), Message.decode(row.getString("headers")));
+        return JdbcPayload.decode(row.getString("topic"), row.getString("body"), row.getString("order_key"),
+                due == null ? null : Instant.parse(due), row.getString("headers"));
     }
 
     private record Resolution(Status status, boolean published) {

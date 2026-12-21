@@ -1,11 +1,15 @@
 package com.ripple;
 
+import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
 import org.springframework.context.annotation.Bean;
 
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 @AutoConfiguration(
@@ -42,6 +46,21 @@ public class RippleMetricsConfiguration {
     @ConditionalOnProperty(name = "ripple.metrics.backlog-enabled", havingValue = "true")
     BacklogMetrics rippleBacklogMetrics(DefaultBroker broker, MeterRegistry registry, RippleSettings settings) {
         return new BacklogMetrics(broker, registry, settings.metricsInterval(), settings.maxChecks());
+    }
+
+    @Bean(destroyMethod = "close")
+    AutoCloseable rippleFlowMetrics(DefaultBroker broker, MeterRegistry registry) {
+        FlowControl flow = broker.flow();
+        List<Meter> meters = List.of(
+                FunctionCounter.builder("ripple.flow.rejected", flow, FlowControl::rejectedWrites).register(registry),
+                FunctionCounter.builder("ripple.flow.deferred", flow, FlowControl::deferredClaims).register(registry),
+                Gauge.builder("ripple.flow.async", flow, FlowControl::asyncInFlight).register(registry),
+                Gauge.builder("ripple.flow.storage", flow, FlowControl::storageInFlight).register(registry),
+                Gauge.builder("ripple.flow.circuit", flow, f -> f.writeCircuitOpen() ? 1 : 0)
+                        .tag("operation", "write").register(registry),
+                Gauge.builder("ripple.flow.circuit", flow, f -> f.readCircuitOpen() ? 1 : 0)
+                        .tag("operation", "claim").register(registry));
+        return () -> meters.forEach(registry::remove);
     }
 
     @Bean

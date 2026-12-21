@@ -8,6 +8,7 @@ import java.util.*;
 import javax.sql.DataSource;
 
 public final class MysqlStorage implements StorageEngine {
+    private final int compressionThreshold;
     private static final System.Logger LOG = System.getLogger(MysqlStorage.class.getName());
     private final DataSource source;
     private final JdbcScope scope = new JdbcScope();
@@ -18,6 +19,11 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public MysqlStorage(DataSource source, MysqlCoordination coordination) {
+        this(source, coordination, 0);
+    }
+
+    MysqlStorage(DataSource source, MysqlCoordination coordination, int compressionThreshold) {
+        this.compressionThreshold = compressionThreshold;
         this.source = Objects.requireNonNull(source);
         this.coordination = coordination;
     }
@@ -33,6 +39,11 @@ public final class MysqlStorage implements StorageEngine {
         return StorageEngine.super.listen(wake);
     }
 
+    @Override
+    public boolean inTransaction() {
+        return scope.active(source);
+    }
+
     public boolean usesResource(Object resource) {
         return source == resource;
     }
@@ -46,16 +57,31 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public void subscribe(String topic, String group) {
+        subscribe(topic, group, "");
+    }
+
+    @Override
+    public void provision(String topic, String group) {
+        register(topic, group, null);
+    }
+
+    @Override
+    public void subscribe(String topic, String group, String contract) {
+        if (contract == null) {
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Missing contract");
+        }
+        register(topic, group, contract);
+    }
+
+    private void register(String topic, String group, String contract) {
         if (topic.isBlank() || group.isBlank()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
         admin().createTopic(topic);
-        write(c ->
-                update(
-                        c,
-                        "INSERT INTO ripple_sub VALUES (?,?) ON DUPLICATE KEY UPDATE grp=grp",
-                        topic,
-                        group));
+        write(c -> {
+            JdbcSubscription.MYSQL.register(c, topic, group, contract);
+            return null;
+        });
     }
 
     @Override
@@ -64,7 +90,7 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public MessageTransactions transactions() {
-        return new JdbcTransactions("ripple_message_tx", false) {
+        return new JdbcTransactions("ripple_message_tx", false, compressionThreshold) {
             <T> T transaction(Work<T> work) {
                 return write(work::run);
             }
@@ -155,17 +181,18 @@ public final class MysqlStorage implements StorageEngine {
             return existing;
         }
         UUID id = UUID.randomUUID();
+        JdbcPayload payload = JdbcPayload.encode(m, compressionThreshold);
         Long due = m.deliverAt() == null ? null : m.deliverAt().toEpochMilli();
         if (update(
                 c,
                 "INSERT INTO ripple_history(id,topic,body,ordering,due,sender,created,headers) SELECT ?,topic,?,?,?,?,?,? FROM ripple_catalog WHERE topic=? AND policy IN ('FULL','WRITE')",
                 id.toString(),
-                m.payload(),
+                payload.body(),
                 m.orderKey(),
                 due,
                 Thread.currentThread().getName(),
                 System.currentTimeMillis(),
-                m.encodedHeaders(),
+                payload.headers(),
                 m.topic())
             == 0) {
             throw new RippleException(RippleFailure.Code.ACCESS_DENIED, "Topic not writable");
@@ -178,7 +205,7 @@ public final class MysqlStorage implements StorageEngine {
                                 SELECT ?,topic,grp,?,?,?,? FROM ripple_sub WHERE topic=?
                                 """,
                         id.toString(),
-                        m.payload(),
+                        payload.body(),
                         m.orderKey(),
                         due,
                         due == null ? System.currentTimeMillis() : due,
