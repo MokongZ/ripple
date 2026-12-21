@@ -6,7 +6,7 @@
 
 ## 1. Design Philosophy: Why a Brokerless, Database-Backed Embedded MQ?
 
-Most Spring Boot applications hit a practical gap between two extremes:
+Most Spring Boot applications—**especially small on-premise / private-deployment projects where customers only provision a few servers with tight CPU and memory budgets**—hit a practical gap between two extremes:
 
 - **Plain `Spring Events` aren't enough**: Lightweight for simple in-process callbacks, but insufficient when you need crash durability, multi-instance coordination, ordered/delayed delivery, or business-critical events that must be **recordable, traceable, and retryable**.
 - **Full-blown standalone MQs (`Kafka` / `RocketMQ` / `RabbitMQ`) are too heavy**: Deploying and operating a separate broker cluster—plus still building a custom Transactional Outbox to stay consistent with relational writes—is overkill for everyday business systems.
