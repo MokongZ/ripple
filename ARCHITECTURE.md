@@ -4,7 +4,7 @@
 
 ---
 
-## 1. Design Philosophy: Why an Embedded Database-Backed MQ?
+## 1. Design Philosophy: Why a Brokerless, Database-Backed Embedded MQ?
 
 Most Spring Boot applications face an uncomfortable infrastructure cliff when moving beyond in-process `ApplicationEvent`:
 
