@@ -217,6 +217,6 @@ Measured on a single developer machine (JDK 17.0.12, isolated local PostgreSQL 1
 
 ---
 
-## License & Acknowledgments
+## License
 
-Licensed under the **[Apache License, Version 2.0](LICENSE)**. See **[NOTICE](NOTICE)** for attribution regarding legacy compatibility interfaces adapted from [stateIs0/ems](https://github.com/stateIs0/ems).
+Licensed under the **[Apache License, Version 2.0](LICENSE)**. See **[NOTICE](NOTICE)** for copyright details.

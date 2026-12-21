@@ -59,7 +59,7 @@ def prepare(work, version):
 def verify_tests(work):
     reports = list(work.glob("*/target/surefire-reports/TEST-*.xml"))
     required = {"PostgresTest", "MysqlTest", "FileContractTest", "ConsoleTest", "ObservabilityTest",
-                "ReliabilityTest", "EmsClientTest", "LocalEventsTest", "ExampleTest"}
+                "ReliabilityTest", "SimpleClientTest", "LocalEventsTest", "ExampleTest"}
     count = 0
     for report in reports:
         suite = model(report)

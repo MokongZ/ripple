@@ -468,7 +468,7 @@ class PostgresTest {
                     assertSame(
                             ctx.getBean(SimpleProducerFactory.class),
                             ctx.getBean(SimpleConsumerFactory.class));
-                    EmsClientTest.check(ctx.getBean(DefaultBroker.class));
+                    SimpleClientTest.check(ctx.getBean(DefaultBroker.class));
                 });
     }
 

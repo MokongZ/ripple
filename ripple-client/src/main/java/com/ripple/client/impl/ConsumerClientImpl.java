@@ -7,7 +7,7 @@ import com.ripple.client.support.ConsumerClient;
 import java.time.Duration;
 import java.util.*;
 
-/** EMS registration lifecycle; both delivery modes use fenced leases. */
+/** Consumer registration lifecycle; both delivery modes use fenced leases. */
 public final class ConsumerClientImpl implements ConsumerClient {
     private final DefaultBroker broker;
     private final boolean autoCreate;

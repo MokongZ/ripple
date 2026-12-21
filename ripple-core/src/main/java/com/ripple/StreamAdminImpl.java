@@ -7,7 +7,7 @@ import com.ripple.api.simple.util.TopicConstant;
 import java.time.Instant;
 import java.util.*;
 
-/** EMS StreamAdmin over Ripple's storage SPI. No mapper or Redis state. */
+/** StreamAdmin implementation over Ripple's storage SPI. */
 public final class StreamAdminImpl implements StreamAdmin {
     private final DefaultBroker broker;
     private final RippleAdmin admin;
@@ -24,7 +24,7 @@ public final class StreamAdminImpl implements StreamAdmin {
             || name.contains("%RETRY%")
             || name.startsWith("@broadcast:")
             || name.chars().anyMatch(Character::isWhitespace)) {
-            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid EMS name");
+            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid stream name");
         }
     }
 

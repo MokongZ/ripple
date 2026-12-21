@@ -7,7 +7,7 @@ import java.time.*;
 import java.util.*;
 import java.util.function.Consumer;
 
-/** EMS DefaultBroker lifecycle, scoped to one runtime instead of global SPI state. */
+/** DefaultBroker lifecycle, scoped to one runtime instead of global SPI state. */
 public final class DefaultBroker implements LifeCycle, AutoCloseable {
     private final StorageEngine storage;
     private final String instance;

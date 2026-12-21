@@ -217,6 +217,6 @@ flowchart LR
 
 ---
 
-## 开源协议与致谢
+## 开源协议
 
-本项目采用 **[Apache License 2.0](LICENSE)** 开源协议发布。早期兼容客户端接口（`com.ripple.api` 与 `ripple-client`）的设计灵感与溯源说明详见 **[NOTICE](NOTICE)**。
+本项目采用 **[Apache License 2.0](LICENSE)** 开源协议发布，详见 **[NOTICE](NOTICE)**。

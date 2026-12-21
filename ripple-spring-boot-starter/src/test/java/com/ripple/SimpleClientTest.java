@@ -11,11 +11,11 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 
-class EmsClientTest {
+class SimpleClientTest {
     static void check(DefaultBroker broker) throws Exception {
         RippleClient client = new RippleClient(broker);
         RippleClient strict = new RippleClient(broker, false, 3);
-        SimpleConsumer missing = strict.create("missing", "ems", 1, GroupType.CLUSTER);
+        SimpleConsumer missing = strict.create("missing", "orders-stream", 1, GroupType.CLUSTER);
         missing.register(list -> ConsumerResult.success());
         assertThrows(IllegalStateException.class, missing::start);
         StreamAdmin admin = new StreamAdminImpl(broker, true);
@@ -28,7 +28,7 @@ class EmsClientTest {
         assertFalse(admin.setTopicRule("control", 9));
         assertTrue(admin.deleteGroup("ops"));
         assertTrue(admin.deleteTopic("control"));
-        SimpleConsumer consumer = client.create("orders", "ems", 2, GroupType.CLUSTER);
+        SimpleConsumer consumer = client.create("orders", "orders-stream", 2, GroupType.CLUSTER);
         assertThrows(IllegalStateException.class, consumer::start);
         LinkedBlockingQueue<Msg> received = new LinkedBlockingQueue<Msg>();
         consumer.register(list -> {
@@ -44,11 +44,11 @@ class EmsClientTest {
         properties.setProperty("key", "value");
         assertThrows(
                 IllegalArgumentException.class,
-                () -> producer.send(Msg.builder().topic("ems").body("三个字").build()));
+                () -> producer.send(Msg.builder().topic("orders-stream").body("三个字").build()));
         SendResult sent =
                 producer.send(
                         Msg.builder()
-                                .topic("ems")
+                                .topic("orders-stream")
                                 .body("订单")
                                 .tags("tag")
                                 .properties(properties)
@@ -66,11 +66,11 @@ class EmsClientTest {
         assertTrue(
                 admin.monitorAll().stream()
                         .anyMatch(topic ->
-                                topic.getTopicName().equals("ems")
+                                topic.getTopicName().equals("orders-stream")
                                 && !topic.getGroups().get(0).getClients().isEmpty()));
         consumer.stop();
         consumer.stop();
-        assertEquals(0, broker.storage().pending("ems", "orders", false));
+        assertEquals(0, broker.storage().pending("orders-stream", "orders", false));
         assertTrue(broker.getSubGroups().isEmpty());
         consumer.start();
         broker.stop();
@@ -83,7 +83,7 @@ class EmsClientTest {
     @Test
     void fileClient(@TempDir Path dir) throws Exception {
         try (DefaultBroker broker =
-                     new DefaultBroker(new FileStorage(dir.resolve("ems.db")), "file", 8, false, 0)) {
+                     new DefaultBroker(new FileStorage(dir.resolve("client.db")), "file", 8, false, 0)) {
             check(broker);
         }
     }

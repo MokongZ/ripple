@@ -8,7 +8,7 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
 
-/** Adapted from EMS ProducerClientImpl. Enforce limits on both API paths. */
+/** Producer client implementation enforcing broker admission limits on both API paths. */
 public final class ProducerClientImpl implements ProducerClient {
     private final DefaultBroker broker;
 

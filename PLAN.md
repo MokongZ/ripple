@@ -1,6 +1,6 @@
 # RippleMQ 实施计划
 
-新建 Java 17 Maven 工程，保留原 EMS。首版采用显式消费组，PostgreSQL 为默认存储。语义为至少一次，业务按消息 ID 做幂等。
+新建 Java 17 Maven 工程。首版采用显式消费组，PostgreSQL 为默认存储。语义为至少一次，业务按消息 ID 做幂等。
 
 1. 核心接口和存储契约。发送确认只代表写入，外层事务仍可能回滚。异步发送使用调用方指定的线程池，不继承事务。
 2. PostgreSQL 插件。消息和各组投递记录一起写入，同一主题及顺序键串行分配序号。按组认领，延时和重试共享可见时间。严格 FIFO
@@ -27,7 +27,7 @@
 
 本版保留策略和监控通过 purge、pending、deadLetters API 提供，调度由宿主应用管理。并发测试用于验证正确性，未进行持续吞吐基准、数据库故障切换或断电测试。
 
-## EMS 功能补齐验收
+## 管理能力与广播功能补齐验收
 
 使用隔离 PostgreSQL 并按 README 配置 MySQL、Redis 测试环境后，执行 `bash verify.sh clean install`。三种引擎均运行
 AdminContract，覆盖权限、订阅、积压和排序计数、元数据、发送消费线程、活跃租约保护、组与主题回放和清理。PostgresTest.twoApplications

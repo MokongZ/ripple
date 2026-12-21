@@ -3,9 +3,3 @@ Copyright 2026 RippleMQ Authors
 
 This product includes software developed by the RippleMQ project
 (https://github.com/MokongZ/ripple).
-
-Acknowledgments & Attribution:
-- Legacy client interfaces under `com.ripple.api` and `ripple-client` were
-  inspired by and adapted for API compatibility from the open-source EMS
-  embedded messaging project (https://github.com/stateIs0/ems, original
-  author annotations `@Author cxs` retained in derived interface files).
