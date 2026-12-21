@@ -4,7 +4,7 @@
 
 ---
 
-## 1. Design Philosophy: Why a Brokerless, Database-Backed Embedded MQ?
+## 1. Design Philosophy: Why a Brokerless, Database-Backed Message Queue?
 
 Most Spring Boot applications—**especially small on-premise / private-deployment projects where customers only provision a few servers with tight CPU and memory budgets**—hit a practical gap between two extremes:
 
@@ -12,7 +12,7 @@ Most Spring Boot applications—**especially small on-premise / private-deployme
 - **Full-blown standalone MQs (`Kafka` / `RocketMQ` / `RabbitMQ`) are too heavy**: Deploying and operating a separate broker cluster—plus still building a custom Transactional Outbox to stay consistent with relational writes—is overkill for everyday business systems.
 
 The most pragmatic solution is to **implement MQ capabilities directly on top of your existing relational database**:
-1. **Covers Everyday Messaging Scenarios**: Unified support for **synchronous events, asynchronous events, normal messages, ordered messages, and delayed messages** via one embedded JAR—no standalone broker required (**PostgreSQL 17** by default, **MySQL 8.4** with optional Redis wakeups, or **SQLite** for single-node setups).
+1. **Covers Everyday Messaging Scenarios**: Unified support for **synchronous events, asynchronous events, normal messages, ordered messages, and delayed messages** via a single library JAR—no standalone broker required (**PostgreSQL 17** by default, **MySQL 8.4** with optional Redis wakeups, or **SQLite** for single-node setups).
 2. **Recordable, Traceable & Retryable**: Persists message history and delivery traces (queryable by `businessKey` / `traceId` with replay), automatic backoff retries, and dead-letter redrive.
 3. **Native ACID Alignment**: Publishes messages inside the exact same Spring JDBC `@Transactional` commit as your business SQL.
 4. **Deliberate Non-Goals**: RippleMQ does *not* implement a standalone NameServer, network proxy, or custom log-segment storage engine, and is *not* meant for million-TPS telemetry firehoses.
@@ -36,7 +36,7 @@ flowchart TD
         JDBC["ripple-storage-jdbc<br/>(Shared SQL projections, dedup, sequence, transactions)"]
         PG["ripple-storage-postgresql<br/>(SKIP LOCKED, LISTEN/NOTIFY, advisory locks)"]
         MY["ripple-storage-mysql + ripple-redis<br/>(InnoDB + optional Redis Pub/Sub wakeup)"]
-        SQ["ripple-storage-file<br/>(SQLite v9 auto-migrated embedded store)"]
+        SQ["ripple-storage-file<br/>(SQLite v9 auto-migrated local file store)"]
     end
 
     Ops["ripple-console (127.0.0.1 Web UI)"]

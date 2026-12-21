@@ -1,7 +1,7 @@
 # RippleMQ
 
 > **One event. Endless ripples.**
-> A lightweight, embedded message queue and transactional event bus for Java 17 & Spring Boot 3.5 — powered by your existing database. **No standalone broker, NameServer, Redis, or Quartz required.**
+> A lightweight, brokerless, database-backed message queue and transactional event bus for Java 17 & Spring Boot 3.5 — powered by your existing database. **No standalone broker, NameServer, Redis, or Quartz required.**
 
 [![CI](https://github.com/MokongZ/ripple/actions/workflows/ci.yml/badge.svg)](https://github.com/MokongZ/ripple/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-17%2B-ED8B00?logo=openjdk&logoColor=white)](pom.xml)

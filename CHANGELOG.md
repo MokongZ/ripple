@@ -9,7 +9,7 @@ All notable changes to **RippleMQ** are documented in this file.
 - **Multi-Engine Support**:
   - **PostgreSQL 17** (default starter): `FOR UPDATE SKIP LOCKED` lock-free claiming, `LISTEN / NOTIFY` low-latency wakeups, per-key `pg_advisory_xact_lock` ordering, and partial live-queue indexing (`WHERE NOT dead`).
   - **MySQL 8.4 + Optional Redis**: InnoDB-backed `ripple-storage-mysql` and `ripple-spring-boot-starter-mysql`, plus optional `ripple-redis` Pub/Sub wakeup, distributed lock (`StreamLock`), and atomic counters.
-  - **SQLite File Mode**: Zero-dependency embedded file storage (`ripple-storage-file`) with automatic versioned schema migrations (v1 → v9).
+  - **SQLite File Mode**: Zero-dependency local file storage (`ripple-storage-file`) with automatic versioned schema migrations (v1 → v9).
 - **Transactional & Idempotent Messaging**:
   - Shared Spring JDBC local transaction integration (`@Transactional` direct `send` / `RippleEventBridge.Outbox`).
   - Two-phase half-transaction messages (`prepare` / `commit` / `rollback`) with `TransactionChecker` automatic recovery and manual console resolution.
@@ -39,4 +39,4 @@ All notable changes to **RippleMQ** are documented in this file.
 - Enforced strict Checkstyle rules across all modules (mandatory braces, explicit types instead of `var`, no inline fully-qualified class names).
 
 ## [0.1.0] - Initial Prototype
-- Initial Java 17 + Spring Boot 3 embedded message queue prototype with PostgreSQL and SQLite storage plugins, `@RippleListener`, lease renewal, retries, dead-letter queue, and `LISTEN / NOTIFY`.
+- Initial Java 17 + Spring Boot 3 brokerless, database-backed message queue prototype with PostgreSQL and SQLite storage plugins, `@RippleListener`, lease renewal, retries, dead-letter queue, and `LISTEN / NOTIFY`.

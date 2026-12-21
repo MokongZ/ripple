@@ -1,7 +1,7 @@
 # RippleMQ
 
 > **One event. Endless ripples.**
-> 面向 Java 17 与 Spring Boot 3.5 的**轻量级嵌入式消息队列与事务事件总线**——直接复用业务现有数据库，**无需独立部署 Broker、NameServer、Redis 或 Quartz**。
+> 面向 Java 17 与 Spring Boot 3.5 的**基于关系型数据库的轻量级无 Broker 消息队列与事务事件总线**——直接复用业务现有数据库，**无需独立部署 Broker、NameServer、Redis 或 Quartz**。
 
 [![CI](https://github.com/MokongZ/ripple/actions/workflows/ci.yml/badge.svg)](https://github.com/MokongZ/ripple/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-17%2B-ED8B00?logo=openjdk&logoColor=white)](pom.xml)
@@ -17,7 +17,7 @@
 
 许多 Spring Boot 项目——**尤其是小型私有化部署项目（客户现场往往没有多余服务器，提供的 CPU/内存资源非常有限）**——都会遇到同一个现实问题：**单纯用 Spring Events 很多场景不够用，但专门在客户环境多部署一套 Kafka / RocketMQ 又太重、运维和资源开销都吃不消**。
 
-最务实的做法，就是**直接基于现有的关系型数据库来实现 MQ 能力**：一套轻量级嵌入式 Jar 包覆盖**同步事件、异步事件、普通消息、顺序消息、延时消息**等绝大多数常规需求；零新增中间件进程，同时在关键业务场景下做到**可记录、可追溯、可重试**，并与业务 SQL 天然共享 `@Transactional` 事务：
+最务实的做法，就是**直接基于现有的关系型数据库来实现 MQ 能力**：引入一个轻量级 Jar 包即可覆盖**同步事件、异步事件、普通消息、顺序消息、延时消息**等绝大多数常规需求；零新增中间件进程，同时在关键业务场景下做到**可记录、可追溯、可重试**，并与业务 SQL 天然共享 `@Transactional` 事务：
 
 | 对比维度 | Spring `@EventListener` | 手写本地消息表 + 定时任务 | **RippleMQ** | Kafka / RocketMQ |
 |---|---|---|---|---|
