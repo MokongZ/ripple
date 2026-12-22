@@ -17,7 +17,10 @@ import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
 
 import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -28,7 +31,11 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class RippleBenchmark {
@@ -49,8 +56,31 @@ public final class RippleBenchmark {
 
     public List<LatencyStats> run() throws Exception {
         int baselineThreads = ManagementFactory.getThreadMXBean().getThreadCount();
-        HikariDataSource dataSource = openDataSource();
-        StorageEngine storage = openStorage(dataSource);
+        if ("file".equals(config.storage())) {
+            Files.createFile(Path.of(config.file()));
+        }
+        try (HikariDataSource dataSource = openDataSource()) {
+            if (dataSource != null && config.purge()) {
+                try (Connection connection = dataSource.getConnection();
+                     Statement check = connection.createStatement()) {
+                    check.executeQuery("SELECT id FROM ripple_benchmark_disposable WHERE 1=0").close();
+                }
+            }
+            StorageEngine storage = openStorage(dataSource);
+            try (AutoCloseable resource = storage instanceof AutoCloseable closeable ? closeable : null) {
+                if (!storage.admin().topics().isEmpty()) {
+                    throw new IllegalStateException("Benchmark requires an empty dedicated database");
+                }
+                return execute(storage, dataSource);
+            }
+        } finally {
+            if ("soak".equals(config.mode())) {
+                verifyNoThreadLeak(baselineThreads);
+            }
+        }
+    }
+
+    private List<LatencyStats> execute(StorageEngine storage, HikariDataSource dataSource) throws Exception {
         FlowPolicy flow = config.maxBacklog() > 0
                 ? new FlowPolicy(0, 0, 0, 0, config.maxBacklog(), 0, 5000, Map.of(), Map.of(), Map.of())
                 : FlowPolicy.UNLIMITED;
@@ -89,15 +119,6 @@ public final class RippleBenchmark {
             broker.close();
             if ("soak".equals(config.mode()) && dataSource != null) {
                 verifyNoConnectionLeak(dataSource);
-            }
-            if (storage instanceof AutoCloseable closeable) {
-                closeable.close();
-            }
-            if (dataSource != null) {
-                dataSource.close();
-            }
-            if ("soak".equals(config.mode())) {
-                verifyNoThreadLeak(baselineThreads);
             }
         }
     }
@@ -211,6 +232,9 @@ public final class RippleBenchmark {
         long start = System.nanoTime();
         runParallel(threads, () -> {
             while (true) {
+                if (Thread.interrupted()) {
+                    throw new InterruptedException();
+                }
                 int index = cursor.getAndIncrement();
                 if (index >= total) {
                     return null;
@@ -231,6 +255,9 @@ public final class RippleBenchmark {
         long start = System.nanoTime();
         runParallel(threads, () -> {
             while (true) {
+                if (Thread.interrupted()) {
+                    throw new InterruptedException();
+                }
                 int offset = cursor.getAndAdd(batchSize);
                 if (offset >= total) {
                     return null;
@@ -251,7 +278,8 @@ public final class RippleBenchmark {
     private LatencyStats drainGroups(
             RippleTemplate template, String topic, List<String> groups, int perGroup, int claimBatch, int threads)
             throws Exception {
-        int totalExpected = perGroup * groups.size();
+        int totalExpected = Math.multiplyExact(perGroup, groups.size());
+        AtomicLong progress = new AtomicLong(System.nanoTime());
         AtomicInteger consumed = new AtomicInteger();
         List<Long> samples = Collections.synchronizedList(new ArrayList<>(totalExpected));
         long start = System.nanoTime();
@@ -259,6 +287,12 @@ public final class RippleBenchmark {
             String group = groups.get(index % groups.size());
             RippleConsumer consumer = template.consumer(topic, group);
             while (consumed.get() < totalExpected) {
+                if (Thread.interrupted()) {
+                    throw new InterruptedException();
+                }
+                if (System.nanoTime() - progress.get() > TimeUnit.SECONDS.toNanos(60)) {
+                    throw new TimeoutException("No ACK for 60s: " + consumed.get() + "/" + totalExpected);
+                }
                 long opStart = System.nanoTime();
                 List<Delivery> deliveries = consumer.receive(claimBatch, Duration.ofSeconds(30));
                 if (deliveries.isEmpty()) {
@@ -271,6 +305,7 @@ public final class RippleBenchmark {
                 for (Delivery delivery : deliveries) {
                     if (consumer.ack(delivery)) {
                         consumed.incrementAndGet();
+                        progress.set(System.nanoTime());
                     }
                 }
                 samples.add(System.nanoTime() - opStart);
@@ -345,18 +380,30 @@ public final class RippleBenchmark {
     }
 
     private void runParallel(int threads, IndexedTask task) throws Exception {
+        parallel(threads, task, Duration.ofMinutes(30));
+    }
+
+    static void parallel(int threads, IndexedTask task, Duration timeout) throws Exception {
         ExecutorService executor = Executors.newFixedThreadPool(threads);
-        List<Future<Void>> futures = new ArrayList<>(threads);
+        ExecutorCompletionService<Void> completed = new ExecutorCompletionService<>(executor);
+        long deadline = System.nanoTime() + timeout.toNanos();
         try {
             for (int i = 0; i < threads; i++) {
                 int index = i;
-                futures.add(executor.submit(() -> task.run(index)));
+                completed.submit(() -> task.run(index));
             }
-            for (Future<Void> future : futures) {
+            for (int i = 0; i < threads; i++) {
+                Future<Void> future = completed.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                if (future == null) {
+                    throw new TimeoutException("Benchmark phase exceeded " + timeout);
+                }
                 future.get();
             }
         } finally {
             executor.shutdownNow();
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                System.err.println("Benchmark workers still blocked after cancellation");
+            }
         }
     }
 
@@ -368,7 +415,7 @@ public final class RippleBenchmark {
         return array;
     }
 
-    private interface IndexedTask {
+    interface IndexedTask {
         Void run(int index) throws Exception;
     }
 }

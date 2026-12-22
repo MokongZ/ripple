@@ -4,6 +4,8 @@ import com.ripple.StorageEngine.Delivery;
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,7 +31,7 @@ public final class FlowControl {
     private final StorageCircuit reads;
     private static final long BACKLOG_CACHE_NANOS = 250_000_000L;
     private final Map<String, Long> reservations = new HashMap<>();
-    private final Map<String, BacklogSnapshot> backlogCache = new HashMap<>();
+    private final Map<String, BacklogSnapshot> backlogCache = new LinkedHashMap<>(128, 0.75f, true);
     private final LongAdder rejected = new LongAdder();
     private final LongAdder deferred = new LongAdder();
 
@@ -133,6 +135,17 @@ public final class FlowControl {
     private synchronized void release(Map<String, Integer> counts) {
         counts.forEach((topic, amount) -> reservations.compute(topic,
                 (key, total) -> total == amount.longValue() ? null : total - amount));
+        // Active samples need the commit delta until the last concurrent query finishes.
+        Iterator<String> oldest = backlogCache.keySet().iterator();
+        while (backlogCache.size() > 1024 && oldest.hasNext()) {
+            if (!reservations.containsKey(oldest.next())) {
+                oldest.remove();
+            }
+        }
+    }
+
+    synchronized int cachedTopics() {
+        return backlogCache.size();
     }
 
     private synchronized void recordCommitted(Map<String, Integer> counts) {

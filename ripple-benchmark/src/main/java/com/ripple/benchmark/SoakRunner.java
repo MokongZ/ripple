@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -55,6 +56,8 @@ final class SoakRunner {
         String rpcTopic = "soak-rpc-" + suffix;
         int keyCount = Math.max(4, config.keys());
 
+        DeliveryAudit ordinary = new DeliveryAudit(0);
+        DeliveryAudit ordered = new DeliveryAudit(keyCount);
         AtomicLong stdProduced = new AtomicLong();
         AtomicLong stdConsumed = new AtomicLong();
         AtomicLong ordProduced = new AtomicLong();
@@ -76,7 +79,11 @@ final class SoakRunner {
                 Duration.ofSeconds(15),
                 Duration.ofMillis(100),
                 3,
-                delivery -> stdConsumed.incrementAndGet());
+                delivery -> {
+                    String body = delivery.message().payload();
+                    ordinary.accept(Long.parseLong(body.substring(0, body.indexOf(':'))), null);
+                    stdConsumed.incrementAndGet();
+                });
         DefaultBroker.Subscription ordSub = broker.subscribe(
                 ordTopic,
                 "g0",
@@ -87,12 +94,14 @@ final class SoakRunner {
                 1,
                 delivery -> {
                     String body = delivery.message().payload();
-                    if (body.startsWith("dead:") && !redrivenIds.contains(delivery.id())) {
+                    if (body.startsWith("dead:") && !redrivenIds.remove(delivery.id())) {
                         throw new IllegalStateException("Injected DLQ soak failure");
                     }
                     if (body.startsWith("fail:") && delivery.attempt() == 1) {
                         throw new IllegalStateException("Injected transient soak failure");
                     }
+                    ordered.accept(Long.parseLong(body.substring(body.indexOf(':') + 1)),
+                            delivery.message().orderKey());
                     ordConsumed.incrementAndGet();
                 });
         DefaultBroker.Subscription rpcSub = broker.subscribe(
@@ -115,7 +124,7 @@ final class SoakRunner {
                 while (running.get() && System.currentTimeMillis() < deadlineMillis) {
                     List<Message> batch = new ArrayList<>(batchSize);
                     for (int i = 0; i < batchSize; i++) {
-                        batch.add(new Message(stdTopic, payload));
+                        batch.add(new Message(stdTopic, (stdProduced.get() + i) + ":" + payload));
                     }
                     long opStart = System.nanoTime();
                     template.sendBatch(batch);
@@ -162,7 +171,7 @@ final class SoakRunner {
                 long remaining = deadlineMillis - System.currentTimeMillis();
                 Thread.sleep(Math.min(intervalMillis, Math.max(50L, remaining)));
                 totalRedriven.addAndGet(redriveAll(ordTopic, "g0", redrivenIds));
-                int purged = storage.purge(Instant.now().minusSeconds(1));
+                int purged = config.purge() ? storage.purge(Instant.now().minusSeconds(1)) : 0;
                 totalPurged.addAndGet(purged);
                 logSample(++sampleIndex, startNanos, stdProduced.get() + ordProduced.get(),
                         stdConsumed.get() + ordConsumed.get(), rpcCompleted.get(),
@@ -171,9 +180,9 @@ final class SoakRunner {
                         storage.pending(ordTopic, "g0", true));
             }
             running.set(false);
-            stdProducer.get();
-            ordProducer.get();
-            rpcCaller.get();
+            stdProducer.get(30, TimeUnit.SECONDS);
+            ordProducer.get(30, TimeUnit.SECONDS);
+            rpcCaller.get(30, TimeUnit.SECONDS);
 
             waitForDrain(stdTopic, ordTopic, rpcTopic, stdProduced.get(), ordProduced.get(),
                     stdConsumed, ordConsumed, redrivenIds, totalRedriven);
@@ -185,7 +194,11 @@ final class SoakRunner {
             rpcSub.close();
         }
 
-        totalPurged.addAndGet(storage.purge(Instant.now().plusSeconds(1)));
+        ordinary.verify(stdProduced.get());
+        ordered.verify(ordProduced.get());
+        if (config.purge()) {
+            totalPurged.addAndGet(storage.purge(Instant.now().plusSeconds(1)));
+        }
         verifyConverged(stdTopic, ordTopic, rpcTopic, totalRedriven.get());
 
         long elapsed = System.nanoTime() - startNanos;
@@ -236,6 +249,8 @@ final class SoakRunner {
             redrivenIds.add(id);
             if (storage.redrive(id, group)) {
                 count++;
+            } else {
+                redrivenIds.remove(id);
             }
         }
         return count;
@@ -254,7 +269,7 @@ final class SoakRunner {
         if (pending != 0 || dead != 0) {
             throw new IllegalStateException("Soak left residual deliveries: pending=" + pending + " dead=" + dead);
         }
-        if (dataSource != null) {
+        if (config.purge() && dataSource != null) {
             verifyJdbcTablesEmpty();
         }
     }

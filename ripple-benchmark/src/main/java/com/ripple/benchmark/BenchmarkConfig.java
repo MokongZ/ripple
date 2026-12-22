@@ -2,6 +2,7 @@ package com.ripple.benchmark;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 
 public record BenchmarkConfig(
         String storage,
@@ -40,7 +41,7 @@ public record BenchmarkConfig(
                 read(flags, "url", "RIPPLE_BENCH_URL", ""),
                 read(flags, "user", "RIPPLE_BENCH_USER", "ripple"),
                 read(flags, "password", "RIPPLE_BENCH_PASSWORD", ""),
-                read(flags, "file", "RIPPLE_BENCH_FILE", "ripple-bench.db"),
+                read(flags, "file", "RIPPLE_BENCH_FILE", "ripple-bench-" + UUID.randomUUID() + ".db"),
                 read(flags, "mode", "RIPPLE_BENCH_MODE", "all"),
                 readInt(flags, "warmup", "RIPPLE_BENCH_WARMUP", 200),
                 readInt(flags, "messages", "RIPPLE_BENCH_MESSAGES", 2000),
@@ -55,7 +56,7 @@ public record BenchmarkConfig(
                 readLong(flags, "max-backlog", "RIPPLE_BENCH_MAX_BACKLOG", 0L),
                 readInt(flags, "requests", "RIPPLE_BENCH_REQUESTS", 100),
                 readBool(flags, "notifications", "RIPPLE_BENCH_NOTIFICATIONS", false),
-                readBool(flags, "purge", "RIPPLE_BENCH_PURGE", true),
+                Boolean.parseBoolean(flags.get("purge")),
                 readInt(flags, "soak-seconds", "RIPPLE_BENCH_SOAK_SECONDS", 20),
                 readInt(flags, "soak-interval-seconds", "RIPPLE_BENCH_SOAK_INTERVAL_SECONDS", 5));
     }

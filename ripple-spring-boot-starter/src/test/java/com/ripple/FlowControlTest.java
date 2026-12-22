@@ -57,6 +57,26 @@ class FlowControlTest {
     }
 
     @Test
+    void boundedCacheProtectsConcurrentReservations() {
+        RippleAdmin admin = (RippleAdmin) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{RippleAdmin.class}, (proxy, method, args) -> List.of());
+        StorageEngine store = (StorageEngine) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{StorageEngine.class}, (proxy, method, args) -> admin);
+        FlowPolicy limits = new FlowPolicy(0, 0, 0, 0, 1, 0, 0, null, null, null);
+        FlowControl flow = new FlowControl(limits, store);
+        flow.write(Map.of("active", 1), () -> {
+            for (int i = 0; i < 2048; i++) {
+                flow.write(Map.of("dynamic-" + i, 1), () -> 1);
+            }
+            assertEquals(1024, flow.cachedTopics());
+            assertEquals(Code.BACKLOG_FULL, assertThrows(RippleException.class,
+                    () -> flow.write(Map.of("active", 1), () -> 1)).code());
+            return 1;
+        });
+        assertEquals(1024, flow.cachedTopics());
+    }
+
+    @Test
     void slowestGroupControlsBacklog() {
         context("ripple.flow.max-backlog=1").run(ctx -> {
             RippleTemplate mq = ctx.getBean(RippleTemplate.class);

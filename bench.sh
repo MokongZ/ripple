@@ -8,9 +8,7 @@ if [[ -z "${JAVA_HOME:-}" && -d "/Library/Java/JavaVirtualMachines/jdk-17.jdk/Co
     export PATH="$JAVA_HOME/bin:$PATH"
 fi
 jar="ripple-benchmark/target/ripple-benchmark-0.2.0-SNAPSHOT.jar"
-if [[ ! -f "$jar" ]]; then
-    mvn -B -ntp -o -pl ripple-benchmark -am -DskipTests package
-fi
+mvn -B -ntp -o -pl ripple-benchmark -am -DskipTests package
 work=$(mktemp -d /tmp/ripplebench.XXXXXXXX)
 port=${PG_BENCH_PORT:-56495}
 pass=$(openssl rand -hex 24)
@@ -19,9 +17,10 @@ initdb -D "$work/db" -U ripple --pwfile="$work/pass" --auth-host=scram-sha-256 -
 pg_ctl -D "$work/db" -l "$work/log" -o "-k $work -h 127.0.0.1 -p $port" -w start >/dev/null
 trap 'pg_ctl -D "$work/db" -m fast -w stop >/dev/null; rm -rf "$work"' EXIT
 PGPASSWORD="$pass" psql -X -h 127.0.0.1 -p "$port" -U ripple -d postgres -v ON_ERROR_STOP=1 -f ripple-storage-postgresql/src/main/resources/ripple.sql >/dev/null
-java -jar "$jar" \
+PGPASSWORD="$pass" psql -X -h 127.0.0.1 -p "$port" -U ripple -d postgres -v ON_ERROR_STOP=1 -c "CREATE TABLE ripple_benchmark_disposable (id INT)" >/dev/null
+java -jar "$jar" --purge=true \
+    "$@" \
     --storage=postgresql \
     --url="jdbc:postgresql://127.0.0.1:$port/postgres" \
     --user=ripple \
-    --password="$pass" \
-    "$@"
+    --password="$pass"
