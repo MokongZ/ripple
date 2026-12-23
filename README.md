@@ -33,7 +33,7 @@ RippleMQ implements MQ capabilities **directly on top of your existing relationa
 
 ## Try It in 30 Seconds (Zero Dependencies)
 
-Only **JDK 17** (and Maven on first build) is required. `demo.sh` uses a local SQLite file—no database server needed:
+Only **JDK 8+** (and Maven on first build) is required. `demo.sh` uses a local SQLite file—no database server needed:
 
 ```bash
 bash demo.sh

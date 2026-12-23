@@ -1,13 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+source ./project-version.sh
 if ! command -v mvn >/dev/null; then export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven-plugin/lib/maven3/bin:$PATH"; fi
 if ! command -v initdb >/dev/null; then export PATH="/Library/PostgreSQL/17/bin:$PATH"; fi
-if [[ -z "${JAVA_HOME:-}" && -d "/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home" ]]; then
-    export JAVA_HOME="/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home"
-    export PATH="$JAVA_HOME/bin:$PATH"
-fi
-jar="ripple-benchmark/target/ripple-benchmark-0.2.0.jar"
+jar="ripple-benchmark/target/ripple-benchmark-${ripple_version}.jar"
 mvn -B -ntp -o -pl ripple-benchmark -am -DskipTests package
 work=$(mktemp -d /tmp/ripplebench.XXXXXXXX)
 port=${PG_BENCH_PORT:-56495}

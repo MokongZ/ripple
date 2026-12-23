@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-jar=ripple-example/target/ripple-example-0.2.0.jar
+source ./project-version.sh
+jar=ripple-example/target/ripple-example-${ripple_version}.jar
 if [[ ! -f "$jar" ]]; then
     mvn -B -ntp -pl ripple-example -am package
 fi

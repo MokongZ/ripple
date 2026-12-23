@@ -1,16 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+source ./project-version.sh
 if ! command -v mvn >/dev/null; then export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven-plugin/lib/maven3/bin:$PATH"; fi
-if [[ -z "${JAVA_HOME:-}" && -d "/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home" ]]; then
-    export JAVA_HOME="/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home"
-    export PATH="$JAVA_HOME/bin:$PATH"
-fi
 
 db="${1:-./ripple-demo.db}"
 bash demo.sh "$db"
 
-console_jar="ripple-console/target/ripple-console-0.2.0.jar"
+console_jar="ripple-console/target/ripple-console-${ripple_version}.jar"
 if [[ ! -f "$console_jar" ]]; then
     mvn -B -ntp -pl ripple-console -am -DskipTests package
 fi
