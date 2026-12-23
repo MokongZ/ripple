@@ -238,9 +238,20 @@ class PostgresTest {
 
     @Test
     void springOutbox() {
-        // Spring Framework 5.3 (Spring Boot 2.7) lacks ApplicationListener.supportsAsyncExecution();
-        // with a custom async multicaster, callers should invoke RippleTemplate.send(...) directly.
-        runner.run(c -> {
+        Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
+        runner.withBean("applicationEventMulticaster", SimpleApplicationEventMulticaster.class, () -> {
+            SimpleApplicationEventMulticaster events = new SimpleApplicationEventMulticaster();
+            events.setTaskExecutor(tasks::add);
+            return events;
+        }).run(c -> {
+            List<Object> observed = new ArrayList<>();
+            c.getSourceApplicationContext().addApplicationListener(observed::add);
+            c.publishEvent("ordinary");
+            assertTrue(observed.isEmpty());
+            while (!tasks.isEmpty()) {
+                tasks.remove().run();
+            }
+            assertEquals(1, observed.size());
             StorageEngine s = c.getBean(StorageEngine.class);
             s.subscribe("d", "g");
             TransactionTemplate tx =

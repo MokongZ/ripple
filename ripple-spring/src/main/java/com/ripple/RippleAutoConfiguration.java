@@ -3,7 +3,12 @@ package com.ripple;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ripple.api.StreamAdmin;
 
+import org.aopalliance.intercept.MethodInterceptor;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.context.event.ApplicationEventMulticaster;
+import org.springframework.context.support.AbstractApplicationContext;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
 import org.springframework.boot.jdbc.metadata.DataSourcePoolMetadata;
@@ -17,6 +22,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.lang.reflect.Modifier;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.stream.Collectors;
@@ -153,7 +159,37 @@ public class RippleAutoConfiguration {
         return new RippleListeners(context, broker, json);
     }
 
-    // Outbox writes must stay on the transaction thread even with an async multicaster.
+    // Spring 5.3 cannot opt a listener out of an async executor. Intercept publication
+    // before the custom multicaster queues its listeners, leaving their dispatch intact.
+    @Bean
+    static BeanPostProcessor rippleOutboxMulticaster(ObjectProvider<RippleEventBridge> bridge) {
+        return new BeanPostProcessor() {
+            @Override
+            public Object postProcessAfterInitialization(Object bean, String name) {
+                if (!AbstractApplicationContext.APPLICATION_EVENT_MULTICASTER_BEAN_NAME.equals(name)
+                        || !(bean instanceof ApplicationEventMulticaster)) {
+                    return bean;
+                }
+                ProxyFactory proxy = new ProxyFactory(bean);
+                proxy.setProxyTargetClass(!Modifier.isFinal(bean.getClass().getModifiers()));
+                proxy.addAdvice((MethodInterceptor) invocation -> {
+                    if ("multicastEvent".equals(invocation.getMethod().getName())
+                            && invocation.getArguments()[0] instanceof PayloadApplicationEvent) {
+                        Object payload = ((PayloadApplicationEvent<?>) invocation.getArguments()[0]).getPayload();
+                        if (payload instanceof RippleEventBridge.Outbox) {
+                            bridge.getObject().onOutbox((RippleEventBridge.Outbox) payload);
+                        }
+                    }
+                    return invocation.proceed();
+                });
+                return proxy.getProxy();
+            }
+        };
+    }
+
+    // The default multicaster is created directly by the context and runs synchronously.
+    @ConditionalOnMissingBean(name = AbstractApplicationContext.APPLICATION_EVENT_MULTICASTER_BEAN_NAME,
+            search = SearchStrategy.CURRENT)
     @Bean
     ApplicationListener<PayloadApplicationEvent<RippleEventBridge.Outbox>> rippleOutboxListener(
             RippleEventBridge bridge) {
