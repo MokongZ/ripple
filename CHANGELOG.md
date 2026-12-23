@@ -2,6 +2,13 @@
 
 All notable changes to **RippleMQ** are documented in this file.
 
+## [0.2.1-jre8] - 2026-12-23
+
+- Target Java 8 and Spring Boot 2.7.10 on the `release-0.2-jdk8` branch.
+- Keep Outbox writes in the publishing transaction when Spring dispatches events asynchronously.
+- Reject null header names and values at construction and restore Unicode whitespace validation.
+- Resolve demo, console and benchmark JAR names from the project version.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

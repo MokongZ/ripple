@@ -65,7 +65,7 @@ Apply [ripple.sql](ripple-storage-postgresql/src/main/resources/ripple.sql) once
         <dependency>
             <groupId>com.ripple</groupId>
             <artifactId>ripple-bom</artifactId>
-            <version>0.2.0-jdk8</version>
+            <version>0.2.1-jre8</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
