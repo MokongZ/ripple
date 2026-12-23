@@ -27,8 +27,8 @@ public final class Message {
             String orderKey,
             Instant deliverAt,
             Map<String, String> headers) {
-        if (topic == null || topic.trim().isEmpty()
-                || (orderKey != null && orderKey.trim().isEmpty())) {
+        if (topic == null || RippleStrings.isBlank(topic)
+                || (orderKey != null && RippleStrings.isBlank(orderKey))) {
             throw new RippleArgumentException(
                     RippleFailure.Code.INVALID_ARGUMENT, "Blank topic or order key");
         }
@@ -38,11 +38,18 @@ public final class Message {
         this.payload = payload;
         this.orderKey = orderKey;
         this.deliverAt = deliverAt;
-        this.headers = headers.isEmpty()
-                ? Collections.emptyMap()
-                : Collections.unmodifiableMap(new HashMap<>(headers));
+        if (headers.isEmpty()) {
+            this.headers = Collections.emptyMap();
+        } else {
+            Map<String, String> copy = new HashMap<>(headers);
+            copy.forEach((name, value) -> {
+                Objects.requireNonNull(name, "header name");
+                Objects.requireNonNull(value, "header value");
+            });
+            this.headers = Collections.unmodifiableMap(copy);
+        }
         String key = this.headers.get("ripple.businessKey");
-        if (key != null && (key.trim().isEmpty() || key.length() > 255)) {
+        if (key != null && (RippleStrings.isBlank(key) || key.length() > 255)) {
             throw new RippleArgumentException(
                     RippleFailure.Code.INVALID_ARGUMENT, "Invalid business key");
         }
@@ -102,7 +109,7 @@ public final class Message {
 
     /** One-based business sequence, independent of the storage offset. */
     public Message sequenced(String stream, long number) {
-        if (stream == null || stream.trim().isEmpty() || number < 1 || orderKey != null) {
+        if (stream == null || RippleStrings.isBlank(stream) || number < 1 || orderKey != null) {
             throw new RippleArgumentException(
                     RippleFailure.Code.INVALID_ARGUMENT, "Invalid stream sequence");
         }

@@ -1,5 +1,7 @@
 package com.ripple.console;
 
+import com.ripple.RippleStrings;
+
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.PropertyAccessor;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -272,7 +274,7 @@ public final class Console implements AutoCloseable {
 
     private static String required(Map<String, String> values, String name) {
         String value = values.get(name);
-        if (value == null || value.trim().isEmpty()) {
+        if (value == null || RippleStrings.isBlank(value)) {
             throw new IllegalArgumentException("Missing " + name);
         }
         return value;

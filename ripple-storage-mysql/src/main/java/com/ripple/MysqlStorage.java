@@ -81,7 +81,7 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     private void register(String topic, String group, String contract) {
-        if (topic == null || topic.trim().isEmpty() || group == null || group.trim().isEmpty()) {
+        if (topic == null || RippleStrings.isBlank(topic) || group == null || RippleStrings.isBlank(group)) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
         admin().createTopic(topic);

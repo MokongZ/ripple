@@ -234,8 +234,8 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
             RetryPolicy policy,
             int retries,
             Consumer<StorageEngine.Delivery> handler) {
-        if (threads < 1 || group == null || group.trim().isEmpty()
-                || topic == null || topic.trim().isEmpty()) {
+        if (threads < 1 || group == null || RippleStrings.isBlank(group)
+                || topic == null || RippleStrings.isBlank(topic)) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid subscription");
         }
         if (rule == RippleAdmin.Rule.WRITE || rule == RippleAdmin.Rule.DENY) {

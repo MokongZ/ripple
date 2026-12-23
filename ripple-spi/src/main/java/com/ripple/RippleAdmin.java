@@ -9,8 +9,8 @@ import java.util.stream.Collectors;
 
 public interface RippleAdmin {
     static String broadcast(String group, String instance) {
-        if (instance == null || instance.trim().isEmpty()
-                || group == null || group.trim().isEmpty()) {
+        if (instance == null || RippleStrings.isBlank(instance)
+                || group == null || RippleStrings.isBlank(group)) {
             throw new RippleArgumentException(
                     RippleFailure.Code.INVALID_ARGUMENT, "Missing broadcast identity");
         }

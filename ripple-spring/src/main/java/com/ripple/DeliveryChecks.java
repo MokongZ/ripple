@@ -26,7 +26,7 @@ final class DeliveryChecks {
             String value = node.asText();
             if ((!node.isTextual() && !node.isIntegralNumber())
                     || value == null
-                    || value.trim().isEmpty()
+                    || RippleStrings.isBlank(value)
                     || value.length() > 255) {
                 throw new UnprocessableMessageException("Invalid idempotency field " + path);
             }
@@ -46,7 +46,7 @@ final class DeliveryChecks {
             throw new UnprocessableMessageException("Missing sequence");
         }
         if (stream == null
-                || stream.trim().isEmpty()
+                || RippleStrings.isBlank(stream)
                 || number < 1
                 || d.message().orderKey() != null) {
             throw new UnprocessableMessageException(

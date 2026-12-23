@@ -65,7 +65,7 @@ public final class FlowPolicy {
             return Collections.emptyMap();
         }
         configured.forEach((key, value) -> {
-            if (key == null || key.trim().isEmpty() || value == null || value < 1) {
+            if (key == null || RippleStrings.isBlank(key) || value == null || value < 1) {
                 throw new RippleArgumentException(
                         RippleFailure.Code.CONFIGURATION,
                         "Named ripple.flow limits require a name and a positive rate");

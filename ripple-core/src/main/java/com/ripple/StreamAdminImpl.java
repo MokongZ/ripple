@@ -24,7 +24,7 @@ public final class StreamAdminImpl implements StreamAdmin {
 
     static void validate(String name) {
         if (name == null
-            || name.trim().isEmpty()
+            || RippleStrings.isBlank(name)
             || name.contains("%RETRY%")
             || name.startsWith("@broadcast:")
             || name.chars().anyMatch(Character::isWhitespace)) {

@@ -56,7 +56,7 @@ final class StorageDiscovery {
             }
             Set<String> allNames = new TreeSet<>(annotated.keySet());
             allNames.addAll(instantiated.keySet());
-            String selected = type.trim().isEmpty() && allNames.size() == 1
+            String selected = RippleStrings.isBlank(type) && allNames.size() == 1
                     ? allNames.iterator().next()
                     : type;
             StorageProvider provider = instantiated.get(selected);
@@ -83,7 +83,7 @@ final class StorageDiscovery {
     }
 
     private static String validateName(String name) {
-        if (name == null || name.trim().isEmpty() || !name.equals(name.trim())) {
+        if (name == null || RippleStrings.isBlank(name) || !name.equals(name.trim())) {
             throw new RippleException(RippleFailure.Code.PLUGIN, "Invalid provider name");
         }
         return name;

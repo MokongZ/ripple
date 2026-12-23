@@ -18,6 +18,21 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 class MessageFeaturesTest {
+    @Test
+    void validatesHeadersAndUnicodeWhitespaceAtConstruction() {
+        Message message = new Message("topic", "body");
+        assertThrows(NullPointerException.class, () -> message.header(null, "value"));
+        assertThrows(NullPointerException.class, () -> message.header("name", null));
+        assertThrows(NullPointerException.class, () -> new Message(
+                "topic", "body", null, null, Collections.singletonMap("key", null)));
+        String blank = " \u3000\t";
+        assertThrows(RippleArgumentException.class, () -> new Message(blank, "body"));
+        assertThrows(RippleArgumentException.class, () -> new Message("topic", "body", blank, null));
+        assertThrows(RippleArgumentException.class, () -> message.businessKey(blank));
+        assertThrows(RippleArgumentException.class, () -> message.sequenced(blank, 1));
+        assertFalse(RippleStrings.isBlank("\u00a0"));
+    }
+
     static class Filtered {
         final List<String> seen = new CopyOnWriteArrayList<>();
 

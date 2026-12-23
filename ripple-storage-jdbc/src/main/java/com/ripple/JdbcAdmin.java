@@ -67,7 +67,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
     }
 
     public void createTopic(String topic) {
-        if (topic == null || topic.trim().isEmpty()) {
+        if (topic == null || RippleStrings.isBlank(topic)) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");
         }
         transaction(c -> update(c, createTopicSql(), topic));

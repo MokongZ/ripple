@@ -37,7 +37,7 @@ final class MessageFilter {
         if (!listener.tag().isEmpty()) {
             tags.add(listener.tag());
         }
-        if (tags.stream().anyMatch(tag -> tag == null || tag.trim().isEmpty())) {
+        if (tags.stream().anyMatch(tag -> tag == null || RippleStrings.isBlank(tag))) {
             throw invalid();
         }
         String expression = listener.selector().trim();

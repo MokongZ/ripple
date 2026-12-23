@@ -1,5 +1,7 @@
 package com.ripple.benchmark;
 
+import com.ripple.RippleStrings;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -202,7 +204,7 @@ public final class BenchmarkConfig {
             return flags.get(key);
         }
         String value = System.getenv(env);
-        return value == null || value.trim().isEmpty() ? fallback : value;
+        return value == null || RippleStrings.isBlank(value) ? fallback : value;
     }
 
     private static int readInt(Map<String, String> flags, String key, String env, int fallback) {

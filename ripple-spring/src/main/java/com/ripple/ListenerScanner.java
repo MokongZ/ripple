@@ -60,8 +60,8 @@ final class ListenerScanner {
                 if (target.getParameterCount() != 1
                         || target.getReturnType() != void.class
                         || a.concurrency() < 1
-                        || a.topic().trim().isEmpty()
-                        || a.group().trim().isEmpty()
+                        || RippleStrings.isBlank(a.topic())
+                        || RippleStrings.isBlank(a.group())
                         || a.leaseMillis() < 3
                         || (a.retryIntervalsMillis().length == 0 && a.maxRetries() < 0)
                         || !registered.add(Arrays.asList(a.topic(), a.group()))) {
@@ -83,7 +83,7 @@ final class ListenerScanner {
                 && (!a.transactional()
                         || !a.tag().isEmpty()
                         || a.tags().length > 0
-                        || !a.selector().trim().isEmpty()
+                        || !RippleStrings.isBlank(a.selector())
                         || a.failurePolicy() != RippleListener.FailurePolicy.BLOCK)) {
             throw new RippleArgumentException(
                     RippleFailure.Code.CONFIGURATION,

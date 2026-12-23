@@ -175,7 +175,7 @@ final class BrokerRuntime {
                     .heartbeat(
                             worker.topic(),
                             group,
-                            instance == null || instance.trim().isEmpty() ? id.toString() : instance);
+                            instance == null || RippleStrings.isBlank(instance) ? id.toString() : instance);
         }
 
         private void wake() {

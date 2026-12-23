@@ -39,7 +39,7 @@ final class TransactionRecovery implements SmartLifecycle {
         this.retry = Duration.ofMillis(retryMillis);
         Set<String> topics = new HashSet<>();
         for (TransactionChecker checker : checkers) {
-            if (checker.topic() == null || checker.topic().trim().isEmpty() || !topics.add(checker.topic())) {
+            if (checker.topic() == null || RippleStrings.isBlank(checker.topic()) || !topics.add(checker.topic())) {
                 throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Invalid or duplicate checker: " + checker.topic());
             }
         }
