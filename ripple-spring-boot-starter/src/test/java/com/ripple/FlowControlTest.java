@@ -41,8 +41,8 @@ class FlowControlTest {
             Message order = new Message("orders", "one");
             assertTrue(small.receive(10, lease).isEmpty());
             assertEquals(Code.RATE_LIMITED, assertThrows(RippleException.class,
-                    () -> mq.sendBatch(List.of(order, order, order))).code());
-            mq.sendBatch(List.of(order, order));
+                    () -> mq.sendBatch(Arrays.asList(order, order, order))).code());
+            mq.sendBatch(Arrays.asList(order, order));
             mq.send("prices", "a");
             assertEquals(Code.RATE_LIMITED, assertThrows(RippleException.class,
                     () -> mq.send("prices", "b")).code());
@@ -59,18 +59,18 @@ class FlowControlTest {
     @Test
     void boundedCacheProtectsConcurrentReservations() {
         RippleAdmin admin = (RippleAdmin) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[]{RippleAdmin.class}, (proxy, method, args) -> List.of());
+                new Class<?>[]{RippleAdmin.class}, (proxy, method, args) -> Collections.emptyList());
         StorageEngine store = (StorageEngine) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[]{StorageEngine.class}, (proxy, method, args) -> admin);
         FlowPolicy limits = new FlowPolicy(0, 0, 0, 0, 1, 0, 0, null, null, null);
         FlowControl flow = new FlowControl(limits, store);
-        flow.write(Map.of("active", 1), () -> {
+        flow.write(Collections.singletonMap("active", 1), () -> {
             for (int i = 0; i < 2048; i++) {
-                flow.write(Map.of("dynamic-" + i, 1), () -> 1);
+                flow.write(Collections.singletonMap("dynamic-" + i, 1), () -> 1);
             }
             assertEquals(1024, flow.cachedTopics());
             assertEquals(Code.BACKLOG_FULL, assertThrows(RippleException.class,
-                    () -> flow.write(Map.of("active", 1), () -> 1)).code());
+                    () -> flow.write(Collections.singletonMap("active", 1), () -> 1)).code());
             return 1;
         });
         assertEquals(1024, flow.cachedTopics());
@@ -100,7 +100,7 @@ class FlowControlTest {
             mq.consumer("orders", "g");
             Queue<Runnable> queue = new ArrayDeque<>();
             Message msg = new Message("orders", "one");
-            CompletableFuture<List<UUID>> queued = mq.sendBatchAsync(List.of(msg, msg), queue::add);
+            CompletableFuture<List<UUID>> queued = mq.sendBatchAsync(Arrays.asList(msg, msg), queue::add);
             assertTrue(queued.cancel(false));
             assertEquals(2, mq.broker().flow().asyncInFlight());
             CompletionException full = assertThrows(CompletionException.class,
@@ -156,15 +156,15 @@ class FlowControlTest {
         FlowControl flow = new FlowControl(limits, null);
         CountDownLatch entered = new CountDownLatch(1);
         CompletableFuture<Void> release = new CompletableFuture<>();
-        CompletableFuture<Void> active = CompletableFuture.runAsync(() -> flow.write(Map.of(), () -> {
+        CompletableFuture<Void> active = CompletableFuture.runAsync(() -> flow.write(Collections.emptyMap(), () -> {
             entered.countDown();
             return release.join();
         }));
         try {
             assertTrue(entered.await(3, TimeUnit.SECONDS));
             assertEquals(Code.BACKPRESSURE, assertThrows(RippleException.class,
-                    () -> flow.write(Map.of(), () -> 1)).code());
-            assertTrue(flow.claim("orders", "g", lease).isEmpty());
+                    () -> flow.write(Collections.emptyMap(), () -> 1)).code());
+            assertFalse(flow.claim("orders", "g", lease).isPresent());
             assertEquals(1, flow.deferredClaims());
         } finally {
             release.complete(null);
@@ -189,9 +189,9 @@ class FlowControlTest {
             assertThrows(RippleException.class, () -> flow.claim("orders", "g", lease));
         }
         assertTrue(flow.readCircuitOpen());
-        assertTrue(flow.claim("orders", "g", lease).isEmpty());
+        assertFalse(flow.claim("orders", "g", lease).isPresent());
         assertEquals(2, calls.get());
-        assertEquals(42, flow.write(Map.of(), () -> 42));
+        assertEquals(42, flow.write(Collections.emptyMap(), () -> 42));
         Awaitility.await().until(() -> {
             flow.claim("orders", "g", lease);
             return !flow.readCircuitOpen();
@@ -203,21 +203,21 @@ class FlowControlTest {
     void onlyOneWriteProbesAfterCooldown() throws Exception {
         FlowPolicy limits = new FlowPolicy(0, 0, 0, 0, 0, 1, 50, null, null, null);
         FlowControl flow = new FlowControl(limits, null);
-        assertThrows(RippleException.class, () -> flow.write(Map.of(), () -> {
+        assertThrows(RippleException.class, () -> flow.write(Collections.emptyMap(), () -> {
             throw new RippleException(Code.STORAGE, "offline");
         }));
         assertTrue(flow.writeCircuitOpen());
         TimeUnit.MILLISECONDS.sleep(60);
         CountDownLatch entered = new CountDownLatch(1);
         CompletableFuture<Void> release = new CompletableFuture<>();
-        CompletableFuture<Void> probe = CompletableFuture.runAsync(() -> flow.write(Map.of(), () -> {
+        CompletableFuture<Void> probe = CompletableFuture.runAsync(() -> flow.write(Collections.emptyMap(), () -> {
             entered.countDown();
             return release.join();
         }));
         try {
             assertTrue(entered.await(3, TimeUnit.SECONDS));
             assertEquals(Code.CIRCUIT_OPEN, assertThrows(RippleException.class,
-                    () -> flow.write(Map.of(), () -> 1)).code());
+                    () -> flow.write(Collections.emptyMap(), () -> 1)).code());
         } finally {
             release.complete(null);
         }
@@ -233,7 +233,7 @@ class FlowControlTest {
             AtomicInteger count = new AtomicInteger();
             try (DefaultBroker.Subscription sub = broker.subscribe("orders", "g", GroupType.CLUSTER,
                     3, lease, Duration.ZERO, 1, delivery -> count.incrementAndGet())) {
-                broker.sendBatch(List.of(new Message("orders", "one"), new Message("orders", "two")));
+                broker.sendBatch(Arrays.asList(new Message("orders", "one"), new Message("orders", "two")));
                 Awaitility.await().until(() -> count.get() == 2);
                 assertTrue(broker.flow().deferredClaims() > 0);
                 assertTrue(sub.isRunning());
@@ -243,7 +243,7 @@ class FlowControlTest {
 
     @Test
     void invalidLimitsFailStartup() {
-        for (String key : List.of("max-async=-1", "topic-producer-qps.orders=0", "reserve-connections=1")) {
+        for (String key : Arrays.asList("max-async=-1", "topic-producer-qps.orders=0", "reserve-connections=1")) {
             context("ripple.flow." + key).run(ctx -> assertNotNull(ctx.getStartupFailure()));
         }
     }

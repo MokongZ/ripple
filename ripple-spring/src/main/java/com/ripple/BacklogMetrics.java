@@ -8,19 +8,77 @@ import io.micrometer.core.instrument.MeterRegistry;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /** Database reads run on a dedicated thread, never on the metrics scrape thread. */
 final class BacklogMetrics implements AutoCloseable {
-    private static final System.Logger LOG = System.getLogger(BacklogMetrics.class.getName());
+    private static final Logger LOG = Logger.getLogger(BacklogMetrics.class.getName());
 
-    private record Key(String topic, GroupLabel label, String state) {
+    private static final class Key {
+        private final String topic;
+        private final GroupLabel label;
+        private final String state;
+
+        Key(String topic, GroupLabel label, String state) {
+            this.topic = topic;
+            this.label = label;
+            this.state = state;
+        }
+
+        String topic() {
+            return topic;
+        }
+
+        GroupLabel label() {
+            return label;
+        }
+
+        String state() {
+            return state;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof Key)) {
+                return false;
+            }
+            Key that = (Key) o;
+            return Objects.equals(topic, that.topic)
+                    && Objects.equals(label, that.label)
+                    && Objects.equals(state, that.state);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(topic, label, state);
+        }
     }
 
-    private record Sample(AtomicLong value, Gauge gauge) {
+    private static final class Sample {
+        private final AtomicLong value;
+        private final Gauge gauge;
+
+        Sample(AtomicLong value, Gauge gauge) {
+            this.value = value;
+            this.gauge = gauge;
+        }
+
+        AtomicLong value() {
+            return value;
+        }
+
+        Gauge gauge() {
+            return gauge;
+        }
     }
 
     private final Map<Key, Sample> samples = new HashMap<>();
@@ -36,14 +94,17 @@ final class BacklogMetrics implements AutoCloseable {
 
     BacklogMetrics(DefaultBroker broker, MeterRegistry registry, long interval, int maxChecks) {
         if (interval < 1) {
-            throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "ripple.metrics.interval-millis must be positive");
+            throw new RippleArgumentException(
+                    RippleFailure.Code.CONFIGURATION,
+                    "ripple.metrics.interval-millis must be positive");
         }
         this.broker = broker;
         this.registry = registry;
         this.interval = interval;
         transactions = new TransactionMetrics(registry, maxChecks);
         timestamp = Gauge.builder("ripple.backlog.last.success", lastSuccess, AtomicLong::get)
-                .baseUnit("seconds").register(registry);
+                .baseUnit("seconds")
+                .register(registry);
         errors = registry.counter("ripple.backlog.errors");
         scheduler = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "ripple-backlog");
@@ -62,7 +123,10 @@ final class BacklogMetrics implements AutoCloseable {
             for (String topic : broker.subscribedTopics()) {
                 for (RippleAdmin.Group group : broker.storage().admin().groups(topic)) {
                     GroupLabel label = GroupLabel.of(group.name());
-                    next.merge(new Key(topic, label, "pending"), group.backlog() - group.dead(), Long::sum);
+                    next.merge(
+                            new Key(topic, label, "pending"),
+                            group.backlog() - group.dead(),
+                            Long::sum);
                     next.merge(new Key(topic, label, "dead"), group.dead(), Long::sum);
                 }
             }
@@ -70,7 +134,7 @@ final class BacklogMetrics implements AutoCloseable {
             publish(next);
         } catch (RuntimeException failure) {
             errors.increment();
-            LOG.log(System.Logger.Level.WARNING, "Backlog sampling failed", failure);
+            LOG.log(Level.WARNING, "Backlog sampling failed", failure);
         }
     }
 
@@ -82,8 +146,11 @@ final class BacklogMetrics implements AutoCloseable {
             Sample sample = samples.computeIfAbsent(key, k -> {
                 AtomicLong count = new AtomicLong(value);
                 Gauge gauge = Gauge.builder("ripple.backlog", count, AtomicLong::get)
-                        .tags("topic", k.topic(), "group", k.label().group(),
-                                "mode", k.label().mode(), "state", k.state())
+                        .tags(
+                                "topic", k.topic(),
+                                "group", k.label().group(),
+                                "mode", k.label().mode(),
+                                "state", k.state())
                         .register(registry);
                 return new Sample(count, gauge);
             });

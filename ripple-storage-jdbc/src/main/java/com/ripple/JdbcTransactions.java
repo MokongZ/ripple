@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -90,7 +91,7 @@ abstract class JdbcTransactions implements MessageTransactions {
                                 rows.getInt(5)));
                     }
                 }
-                return List.copyOf(result);
+                return Collections.unmodifiableList(result);
             }
         });
     }
@@ -161,7 +162,22 @@ abstract class JdbcTransactions implements MessageTransactions {
                 due == null ? null : Instant.parse(due), row.getString("headers"));
     }
 
-    private record Resolution(Status status, boolean published) {
+    private static final class Resolution {
+        private final Status status;
+        private final boolean published;
+
+        Resolution(Status status, boolean published) {
+            this.status = status;
+            this.published = published;
+        }
+
+        Status status() {
+            return status;
+        }
+
+        boolean published() {
+            return published;
+        }
     }
 
     void signalPublication() {

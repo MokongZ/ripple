@@ -19,7 +19,7 @@ public final class FileStorage implements StorageEngine {
 
     private static final int SCHEMA_VERSION = 9;
     private static final List<Migration> MIGRATIONS =
-            List.of(
+            Arrays.asList(
                     FileStorage::initialSchema,
                     FileStorage::addDeliveryFlags,
                     FileStorage::addHistoryHeaders,
@@ -109,13 +109,11 @@ public final class FileStorage implements StorageEngine {
         update(c, "CREATE TABLE IF NOT EXISTS sub(topic TEXT,grp TEXT,PRIMARY KEY(topic,grp))");
         update(
                 c,
-                """
-                        CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                          id TEXT,topic TEXT,grp TEXT,body TEXT,ordering TEXT,due INTEGER,
-                          available INTEGER,lease TEXT,attempts INTEGER DEFAULT 0,dead INTEGER DEFAULT 0,
-                          skipped INTEGER NOT NULL DEFAULT 0,failure_type TEXT,
-                          UNIQUE(id,grp))
-                        """);
+                "CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,\n"
++ "  id TEXT,topic TEXT,grp TEXT,body TEXT,ordering TEXT,due INTEGER,\n"
++ "  available INTEGER,lease TEXT,attempts INTEGER DEFAULT 0,dead INTEGER DEFAULT 0,\n"
++ "  skipped INTEGER NOT NULL DEFAULT 0,failure_type TEXT,\n"
++ "  UNIQUE(id,grp))\n");
         update(c, "CREATE INDEX IF NOT EXISTS q_ready ON queue(topic,grp,ordering,seq)");
         update(
                 c,
@@ -206,7 +204,7 @@ public final class FileStorage implements StorageEngine {
     }
 
     private void register(String topic, String group, String contract) {
-        if (topic.isBlank() || group.isBlank()) {
+        if (topic == null || topic.trim().isEmpty() || group == null || group.trim().isEmpty()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
         admin().createTopic(topic);
@@ -238,7 +236,7 @@ public final class FileStorage implements StorageEngine {
             for (Message m : messages) {
                 ids.add(append(c, m));
             }
-            return List.copyOf(ids);
+            return Collections.unmodifiableList(ids);
         });
     }
 
@@ -288,10 +286,8 @@ public final class FileStorage implements StorageEngine {
         int n =
                 update(
                         c,
-                        """
-                                INSERT INTO queue(id,topic,grp,body,ordering,due,available)
-                                SELECT ?,topic,grp,?,?,?,? FROM sub WHERE topic=?
-                                """,
+                        "INSERT INTO queue(id,topic,grp,body,ordering,due,available)\n"
++ "SELECT ?,topic,grp,?,?,?,? FROM sub WHERE topic=?\n",
                         id.toString(),
                         payload.body(),
                         m.orderKey(),
@@ -315,12 +311,10 @@ public final class FileStorage implements StorageEngine {
         return write(c -> {
             try (PreparedStatement s =
                          c.prepareStatement(
-                                 """
-                                         SELECT q.*,h.headers,h.seq AS original_seq FROM queue q JOIN history h USING(id) WHERE q.topic IN (SELECT topic FROM catalog WHERE policy IN ('FULL','READ')) AND q.topic=? AND grp=? AND available<=? AND dead=0
-                                           AND NOT EXISTS (SELECT 1 FROM queue p WHERE p.topic=q.topic AND p.grp=q.grp
-                                               AND p.ordering=q.ordering AND p.seq<q.seq AND p.skipped=0)
-                                         ORDER BY available,q.seq LIMIT ?
-                                         """)) {
+                                 "SELECT q.*,h.headers,h.seq AS original_seq FROM queue q JOIN history h USING(id) WHERE q.topic IN (SELECT topic FROM catalog WHERE policy IN ('FULL','READ')) AND q.topic=? AND grp=? AND available<=? AND dead=0\n"
++ "  AND NOT EXISTS (SELECT 1 FROM queue p WHERE p.topic=q.topic AND p.grp=q.grp\n"
++ "      AND p.ordering=q.ordering AND p.seq<q.seq AND p.skipped=0)\n"
++ "ORDER BY available,q.seq LIMIT ?\n")) {
                 s.setString(1, topic);
                 s.setString(2, group);
                 s.setLong(3, System.currentTimeMillis());
@@ -368,12 +362,10 @@ public final class FileStorage implements StorageEngine {
     }
 
     public boolean redrive(UUID id, String group) {
-        return write(c -> update(c, """
-                UPDATE queue SET dead=0,skipped=0,failure_type=NULL,attempts=0,available=0
-                WHERE id=? AND grp=? AND dead=1 AND NOT EXISTS (
-                    SELECT 1 FROM queue busy WHERE busy.topic=queue.topic AND busy.grp=queue.grp
-                        AND busy.ordering=queue.ordering AND busy.lease IS NOT NULL AND busy.available>?)
-                """, id.toString(), group, System.currentTimeMillis()) == 1);
+        return write(c -> update(c, "UPDATE queue SET dead=0,skipped=0,failure_type=NULL,attempts=0,available=0\n"
++ "WHERE id=? AND grp=? AND dead=1 AND NOT EXISTS (\n"
++ "    SELECT 1 FROM queue busy WHERE busy.topic=queue.topic AND busy.grp=queue.grp\n"
++ "        AND busy.ordering=queue.ordering AND busy.lease IS NOT NULL AND busy.available>?)\n", id.toString(), group, System.currentTimeMillis()) == 1);
     }
 
     public long pending(String topic, String group, boolean dead) {

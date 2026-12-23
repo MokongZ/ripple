@@ -14,9 +14,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Enumeration;
-import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 public class InfrastructureTest {
     @StorageName("broken")
@@ -52,7 +53,7 @@ public class InfrastructureTest {
         String service = "META-INF/services/" + StorageProvider.class.getName();
         Path file = dir.resolve(service);
         Files.createDirectories(file.getParent());
-        Files.write(file, List.of(providers).stream().map(Class::getName).toList());
+        Files.write(file, Arrays.stream(providers).map(Class::getName).collect(Collectors.toList()));
         return new URLClassLoader(new URL[]{dir.toUri().toURL()}, getClass().getClassLoader()) {
             @Override
             public Enumeration<URL> getResources(String name) throws IOException {
@@ -83,7 +84,7 @@ public class InfrastructureTest {
         ApplicationContextRunner app = new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(RippleAutoConfiguration.class))
                 .withPropertyValues("ripple.storage.type=file", "ripple.storage.path=" + file);
-        for (String invalid : List.of("max-message-bytes=0", "max-in-flight=-1",
+        for (String invalid : Arrays.asList("max-message-bytes=0", "max-in-flight=-1",
                 "transaction.max-checks=-1", "client.max-retries=-1", "metrics.interval-millis=0",
                 "shutdown-timeout-seconds=9223372036854775807", "rule=UNKNOWN")) {
             app.withPropertyValues("ripple." + invalid).run(ctx -> {

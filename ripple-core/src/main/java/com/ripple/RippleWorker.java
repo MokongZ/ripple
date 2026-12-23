@@ -3,23 +3,54 @@ package com.ripple;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.*;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
-public record RippleWorker(
-        StorageEngine storage,
-        String topic,
-        String group,
-        Duration lease,
-        RetryPolicy policy,
-        Consumer<StorageEngine.Delivery> handler,
-        int maxRetries,
-        ScheduledExecutorService scheduler,
-        RippleObserver observer)
-        implements Runnable {
-    private static final System.Logger LOG = System.getLogger(RippleWorker.class.getName());
+public final class RippleWorker implements Runnable {
+    private static final Logger LOG = Logger.getLogger(RippleWorker.class.getName());
+
+    private final StorageEngine storage;
+    private final String topic;
+    private final String group;
+    private final Duration lease;
+    private final RetryPolicy policy;
+    private final Consumer<StorageEngine.Delivery> handler;
+    private final int maxRetries;
+    private final ScheduledExecutorService scheduler;
+    private final RippleObserver observer;
+
+    public RippleWorker(
+            StorageEngine storage,
+            String topic,
+            String group,
+            Duration lease,
+            RetryPolicy policy,
+            Consumer<StorageEngine.Delivery> handler,
+            int maxRetries,
+            ScheduledExecutorService scheduler,
+            RippleObserver observer) {
+        Objects.requireNonNull(handler);
+        if (lease.toMillis() < 3 || policy == null || maxRetries < 0) {
+            throw new RippleArgumentException(
+                    RippleFailure.Code.INVALID_ARGUMENT, "Invalid consumer policy");
+        }
+        this.storage = storage;
+        this.topic = topic;
+        this.group = group;
+        this.lease = lease;
+        this.policy = policy;
+        this.handler = handler;
+        this.maxRetries = maxRetries;
+        this.scheduler = scheduler;
+        this.observer = observer;
+    }
 
     public RippleWorker(
             StorageEngine storage,
@@ -64,11 +95,40 @@ public record RippleWorker(
                 scheduler);
     }
 
-    public RippleWorker {
-        Objects.requireNonNull(handler);
-        if (lease.toMillis() < 3 || policy == null || maxRetries < 0) {
-            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid consumer policy");
-        }
+    public StorageEngine storage() {
+        return storage;
+    }
+
+    public String topic() {
+        return topic;
+    }
+
+    public String group() {
+        return group;
+    }
+
+    public Duration lease() {
+        return lease;
+    }
+
+    public RetryPolicy policy() {
+        return policy;
+    }
+
+    public Consumer<StorageEngine.Delivery> handler() {
+        return handler;
+    }
+
+    public int maxRetries() {
+        return maxRetries;
+    }
+
+    public ScheduledExecutorService scheduler() {
+        return scheduler;
+    }
+
+    public RippleObserver observer() {
+        return observer;
     }
 
     public Duration retryDelay() {
@@ -80,7 +140,7 @@ public record RippleWorker(
             storage.admin().record(delivery, action);
         } catch (UnsupportedOperationException ignored) {
         } catch (RuntimeException error) {
-            LOG.log(System.Logger.Level.WARNING, "Trace failed", error);
+            LOG.log(Level.WARNING, "Trace failed", error);
         }
     }
 
@@ -90,8 +150,9 @@ public record RippleWorker(
 
     private boolean poll(FlowControl flow) {
         Optional<StorageEngine.Delivery> next = flow == null
-                ? storage.claim(topic, group, lease) : flow.claim(topic, group, lease);
-        if (next.isEmpty()) {
+                ? storage.claim(topic, group, lease)
+                : flow.claim(topic, group, lease);
+        if (!next.isPresent()) {
             return false;
         }
         StorageEngine.Delivery d = next.get();
@@ -102,39 +163,36 @@ public record RippleWorker(
                 scheduler == null
                         ? null
                         : scheduler.scheduleWithFixedDelay(
-                        () -> {
-                            if (done.get()) {
-                                return;
-                            }
-                            try {
-                                if (!storage.renew(d, lease) && !done.get()) {
-                                    observer.emit(
-                                            "RENEW_REJECTED",
-                                            d.message(),
-                                            group,
-                                            d.id(),
-                                            d.attempt(),
-                                            start,
-                                            null);
-                                }
-                            } catch (RuntimeException failure) {
-                                observer.emit(
-                                        "RENEW_ERROR",
-                                        d.message(),
-                                        group,
-                                        d.id(),
-                                        d.attempt(),
-                                        start,
-                                        failure);
-                                LOG.log(
-                                        System.Logger.Level.WARNING,
-                                        "Renew failed " + d.id(),
-                                        failure);
-                            }
-                        },
-                        period,
-                        period,
-                        TimeUnit.MILLISECONDS);
+                                () -> {
+                                    if (done.get()) {
+                                        return;
+                                    }
+                                    try {
+                                        if (!storage.renew(d, lease) && !done.get()) {
+                                            observer.emit(
+                                                    "RENEW_REJECTED",
+                                                    d.message(),
+                                                    group,
+                                                    d.id(),
+                                                    d.attempt(),
+                                                    start,
+                                                    null);
+                                        }
+                                    } catch (RuntimeException failure) {
+                                        observer.emit(
+                                                "RENEW_ERROR",
+                                                d.message(),
+                                                group,
+                                                d.id(),
+                                                d.attempt(),
+                                                start,
+                                                failure);
+                                        LOG.log(Level.WARNING, "Renew failed " + d.id(), failure);
+                                    }
+                                },
+                                period,
+                                period,
+                                TimeUnit.MILLISECONDS);
         ScheduledFuture<?> timeout = null;
         try {
             if (scheduler != null) {
@@ -145,13 +203,8 @@ public record RippleWorker(
                                         return;
                                     }
                                     LOG.log(
-                                            System.Logger.Level.WARNING,
-                                            "Consumption timeout "
-                                            + topic
-                                            + " "
-                                            + group
-                                            + " "
-                                            + d.id());
+                                            Level.WARNING,
+                                            "Consumption timeout " + topic + " " + group + " " + d.id());
                                     report(d, "TIMEOUT", start, null);
                                 },
                                 lease.toMillis(),
@@ -164,27 +217,31 @@ public record RippleWorker(
             } catch (RuntimeException failure) {
                 error = failure;
             }
-            DeliveryHandler options = handler instanceof DeliveryHandler h ? h : null;
+            DeliveryHandler options = handler instanceof DeliveryHandler ? (DeliveryHandler) handler : null;
             boolean terminal =
                     error instanceof UnprocessableMessageException || d.attempt() > maxRetries;
             String action =
                     error == null
                             ? "ACK"
                             : !terminal
-                            ? "RETRY"
-                            : options != null && options.skipOnFailure() ? "SKIP" : "DEAD";
+                                    ? "RETRY"
+                                    : options != null && options.skipOnFailure() ? "SKIP" : "DEAD";
             boolean accepted;
             try {
-                accepted =
-                        switch (action) {
-                            case "ACK" -> (options != null && options.acknowledges()) || storage.ack(d);
-                            case "DEAD", "SKIP" -> storage.fail(
-                                    d, action.equals("SKIP"), error.getClass().getName());
-                            default -> storage.retry(
-                                    d,
-                                    policy.delay(
-                                            d.attempt(), d.message().orderKey() != null));
-                        };
+                switch (action) {
+                    case "ACK":
+                        accepted = (options != null && options.acknowledges()) || storage.ack(d);
+                        break;
+                    case "DEAD":
+                    case "SKIP":
+                        accepted = storage.fail(
+                                d, action.equals("SKIP"), error.getClass().getName());
+                        break;
+                    default:
+                        accepted = storage.retry(
+                                d, policy.delay(d.attempt(), d.message().orderKey() != null));
+                        break;
+                }
             } catch (RuntimeException failure) {
                 report(d, action + "_ERROR", start, failure);
                 throw failure;
@@ -193,12 +250,13 @@ public record RippleWorker(
             }
             if (!accepted) {
                 report(d, "LEASE_LOST", start, error);
-                throw new RippleException(RippleFailure.Code.DELIVERY, action + " lease expired for " + d.id(), error);
+                throw new RippleException(
+                        RippleFailure.Code.DELIVERY,
+                        action + " lease expired for " + d.id(),
+                        error);
             }
             if (error != null) {
-                LOG.log(
-                        System.Logger.Level.WARNING,
-                        action + " " + d.id() + " " + error.getClass().getName());
+                LOG.log(Level.WARNING, action + " " + d.id() + " " + error.getClass().getName());
             }
             report(d, action, start, error);
             return true;
@@ -238,7 +296,12 @@ public record RippleWorker(
         run(wake, active, idlePoll, capacity, null);
     }
 
-    void run(Semaphore wake, BooleanSupplier active, Duration idlePoll, Semaphore capacity, FlowControl flow) {
+    void run(
+            Semaphore wake,
+            BooleanSupplier active,
+            Duration idlePoll,
+            Semaphore capacity,
+            FlowControl flow) {
         while (active.getAsBoolean() && !Thread.currentThread().isInterrupted()) {
             try {
                 // Reserve capacity before starting a lease. Never queue already claimed work.
@@ -261,7 +324,7 @@ public record RippleWorker(
                 Thread.currentThread().interrupt();
                 return;
             } catch (RuntimeException failure) {
-                LOG.log(System.Logger.Level.ERROR, "Polling failed", failure);
+                LOG.log(Level.SEVERE, "Polling failed", failure);
             }
             try {
                 wake.tryAcquire(idlePoll.toMillis(), TimeUnit.MILLISECONDS);
@@ -269,5 +332,36 @@ public record RippleWorker(
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof RippleWorker)) {
+            return false;
+        }
+        RippleWorker that = (RippleWorker) o;
+        return maxRetries == that.maxRetries
+                && Objects.equals(storage, that.storage)
+                && Objects.equals(topic, that.topic)
+                && Objects.equals(group, that.group)
+                && Objects.equals(lease, that.lease)
+                && Objects.equals(policy, that.policy)
+                && Objects.equals(handler, that.handler)
+                && Objects.equals(scheduler, that.scheduler)
+                && Objects.equals(observer, that.observer);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(
+                storage, topic, group, lease, policy, handler, maxRetries, scheduler, observer);
+    }
+
+    @Override
+    public String toString() {
+        return "RippleWorker[topic=" + topic + ", group=" + group + ", maxRetries=" + maxRetries + "]";
     }
 }

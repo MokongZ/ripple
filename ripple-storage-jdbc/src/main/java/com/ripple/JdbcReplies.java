@@ -6,8 +6,18 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
-record JdbcReplies(JdbcAdmin admin, String table, AtomicLong lastSweep) implements ReplyStore {
+final class JdbcReplies implements ReplyStore {
     private static final long SWEEP_INTERVAL_NANOS = 5_000_000_000L;
+
+    private final JdbcAdmin admin;
+    private final String table;
+    private final AtomicLong lastSweep;
+
+    JdbcReplies(JdbcAdmin admin, String table, AtomicLong lastSweep) {
+        this.admin = admin;
+        this.table = table;
+        this.lastSweep = lastSweep;
+    }
 
     public void reserve(UUID id, long expires) {
         long now = System.nanoTime();

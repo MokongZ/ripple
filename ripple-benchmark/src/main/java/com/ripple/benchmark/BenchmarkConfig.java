@@ -2,31 +2,167 @@ package com.ripple.benchmark;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
-public record BenchmarkConfig(
-        String storage,
-        String url,
-        String user,
-        String password,
-        String file,
-        String mode,
-        int warmup,
-        int messages,
-        int batchSize,
-        int claimBatch,
-        int producers,
-        int consumers,
-        int groups,
-        int keys,
-        int payloadBytes,
-        int poolSize,
-        long maxBacklog,
-        int requests,
-        boolean notifications,
-        boolean purge,
-        int soakSeconds,
-        int soakIntervalSeconds) {
+public final class BenchmarkConfig {
+    private final String storage;
+    private final String url;
+    private final String user;
+    private final String password;
+    private final String file;
+    private final String mode;
+    private final int warmup;
+    private final int messages;
+    private final int batchSize;
+    private final int claimBatch;
+    private final int producers;
+    private final int consumers;
+    private final int groups;
+    private final int keys;
+    private final int payloadBytes;
+    private final int poolSize;
+    private final long maxBacklog;
+    private final int requests;
+    private final boolean notifications;
+    private final boolean purge;
+    private final int soakSeconds;
+    private final int soakIntervalSeconds;
+
+    public BenchmarkConfig(
+            String storage,
+            String url,
+            String user,
+            String password,
+            String file,
+            String mode,
+            int warmup,
+            int messages,
+            int batchSize,
+            int claimBatch,
+            int producers,
+            int consumers,
+            int groups,
+            int keys,
+            int payloadBytes,
+            int poolSize,
+            long maxBacklog,
+            int requests,
+            boolean notifications,
+            boolean purge,
+            int soakSeconds,
+            int soakIntervalSeconds) {
+        this.storage = storage;
+        this.url = url;
+        this.user = user;
+        this.password = password;
+        this.file = file;
+        this.mode = mode;
+        this.warmup = warmup;
+        this.messages = messages;
+        this.batchSize = batchSize;
+        this.claimBatch = claimBatch;
+        this.producers = producers;
+        this.consumers = consumers;
+        this.groups = groups;
+        this.keys = keys;
+        this.payloadBytes = payloadBytes;
+        this.poolSize = poolSize;
+        this.maxBacklog = maxBacklog;
+        this.requests = requests;
+        this.notifications = notifications;
+        this.purge = purge;
+        this.soakSeconds = soakSeconds;
+        this.soakIntervalSeconds = soakIntervalSeconds;
+    }
+
+    public String storage() {
+        return storage;
+    }
+
+    public String url() {
+        return url;
+    }
+
+    public String user() {
+        return user;
+    }
+
+    public String password() {
+        return password;
+    }
+
+    public String file() {
+        return file;
+    }
+
+    public String mode() {
+        return mode;
+    }
+
+    public int warmup() {
+        return warmup;
+    }
+
+    public int messages() {
+        return messages;
+    }
+
+    public int batchSize() {
+        return batchSize;
+    }
+
+    public int claimBatch() {
+        return claimBatch;
+    }
+
+    public int producers() {
+        return producers;
+    }
+
+    public int consumers() {
+        return consumers;
+    }
+
+    public int groups() {
+        return groups;
+    }
+
+    public int keys() {
+        return keys;
+    }
+
+    public int payloadBytes() {
+        return payloadBytes;
+    }
+
+    public int poolSize() {
+        return poolSize;
+    }
+
+    public long maxBacklog() {
+        return maxBacklog;
+    }
+
+    public int requests() {
+        return requests;
+    }
+
+    public boolean notifications() {
+        return notifications;
+    }
+
+    public boolean purge() {
+        return purge;
+    }
+
+    public int soakSeconds() {
+        return soakSeconds;
+    }
+
+    public int soakIntervalSeconds() {
+        return soakIntervalSeconds;
+    }
 
     public static BenchmarkConfig parse(String[] args) {
         Map<String, String> flags = new HashMap<>();
@@ -66,7 +202,7 @@ public record BenchmarkConfig(
             return flags.get(key);
         }
         String value = System.getenv(env);
-        return value == null || value.isBlank() ? fallback : value;
+        return value == null || value.trim().isEmpty() ? fallback : value;
     }
 
     private static int readInt(Map<String, String> flags, String key, String env, int fallback) {
@@ -79,5 +215,50 @@ public record BenchmarkConfig(
 
     private static boolean readBool(Map<String, String> flags, String key, String env, boolean fallback) {
         return Boolean.parseBoolean(read(flags, key, env, Boolean.toString(fallback)));
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof BenchmarkConfig)) {
+            return false;
+        }
+        BenchmarkConfig that = (BenchmarkConfig) other;
+        return warmup == that.warmup
+                && messages == that.messages
+                && batchSize == that.batchSize
+                && claimBatch == that.claimBatch
+                && producers == that.producers
+                && consumers == that.consumers
+                && groups == that.groups
+                && keys == that.keys
+                && payloadBytes == that.payloadBytes
+                && poolSize == that.poolSize
+                && maxBacklog == that.maxBacklog
+                && requests == that.requests
+                && notifications == that.notifications
+                && purge == that.purge
+                && soakSeconds == that.soakSeconds
+                && soakIntervalSeconds == that.soakIntervalSeconds
+                && Objects.equals(storage, that.storage)
+                && Objects.equals(url, that.url)
+                && Objects.equals(user, that.user)
+                && Objects.equals(password, that.password)
+                && Objects.equals(file, that.file)
+                && Objects.equals(mode, that.mode);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(storage, url, user, password, file, mode, warmup, messages, batchSize,
+                claimBatch, producers, consumers, groups, keys, payloadBytes, poolSize, maxBacklog,
+                requests, notifications, purge, soakSeconds, soakIntervalSeconds);
+    }
+
+    @Override
+    public String toString() {
+        return "BenchmarkConfig[storage=" + storage + ", mode=" + mode + ", messages=" + messages + "]";
     }
 }

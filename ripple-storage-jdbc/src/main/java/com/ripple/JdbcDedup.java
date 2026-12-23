@@ -51,7 +51,7 @@ enum JdbcDedup {
     }
 
     boolean consume(JdbcScope scope, DataSource source, StorageEngine.Delivery delivery, String key) {
-        if (key == null || key.isBlank() || key.length() > 255) {
+        if (key == null || key.trim().isEmpty() || key.length() > 255) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid consumer key");
         }
         try (Connection connection = source.getConnection()) {

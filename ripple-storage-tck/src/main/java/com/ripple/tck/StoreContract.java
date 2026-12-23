@@ -7,6 +7,7 @@ import com.ripple.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 public final class StoreContract {
     private static void verifyFeatures(StorageEngine store) {
@@ -38,9 +39,9 @@ public final class StoreContract {
         replies.reserve(id, System.currentTimeMillis() + 10000);
         assertTrue(replies.respond(id, "ok"));
         assertFalse(replies.respond(id, "second"));
-        assertEquals("ok", replies.read(id).orElseThrow());
+        assertEquals("ok", replies.read(id).orElseThrow(NoSuchElementException::new));
         replies.release(id);
-        assertTrue(replies.read(id).isEmpty());
+        assertFalse(replies.read(id).isPresent());
     }
 
     private static void verifyConcurrentContracts(StorageEngine store) throws Exception {
@@ -50,7 +51,7 @@ public final class StoreContract {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             List<Future<Boolean>> results = new ArrayList<>();
-            for (String filter : List.of("one", "two")) {
+            for (String filter : Arrays.asList("one", "two")) {
                 results.add(pool.submit(() -> {
                     barrier.await(5, TimeUnit.SECONDS);
                     try {
@@ -92,36 +93,36 @@ public final class StoreContract {
                         0,
                         null);
         assertTrue(worker.poll());
-        assertEquals(List.of(id), s.deadLetters(topic, "a", 10));
+        assertEquals(Collections.singletonList(id), s.deadLetters(topic, "a", 10));
         assertTrue(s.deadLetters(topic, "b", 10).isEmpty());
-        assertTrue(s.failure(id, "b").isEmpty());
+        assertFalse(s.failure(id, "b").isPresent());
         assertThrows(IllegalArgumentException.class, () -> s.deadLetters(topic, "a", 0));
-        assertTrue(s.claim(topic, "a", lease).isEmpty());
+        assertFalse(s.claim(topic, "a", lease).isPresent());
         assertEquals(1, s.pending(topic, "a", true));
         assertEquals(2, s.pending(topic, "b", false));
         assertTrue(s.redrive(id, "a"));
         assertFalse(s.redrive(id, "a"));
-        for (String grp : List.of("a", "b")) {
-            StorageEngine.Delivery d = s.claim(topic, grp, lease).orElseThrow();
+        for (String grp : Arrays.asList("a", "b")) {
+            StorageEngine.Delivery d = s.claim(topic, grp, lease).orElseThrow(NoSuchElementException::new);
             assertEquals(id, d.id());
             assertTrue(s.renew(d, lease));
             assertTrue(s.retry(d, Duration.ZERO));
             assertFalse(s.ack(d));
-            StorageEngine.Delivery retry = s.claim(topic, grp, lease).orElseThrow();
+            StorageEngine.Delivery retry = s.claim(topic, grp, lease).orElseThrow(NoSuchElementException::new);
             assertEquals(id, retry.id());
             assertFalse(s.renew(d, lease));
             assertFalse(s.retry(d, Duration.ZERO));
             assertFalse(s.fail(d, true, "stale"));
-            assertTrue(s.failure(id, grp).isEmpty());
+            assertFalse(s.failure(id, grp).isPresent());
             assertEquals(0, s.pending(topic, grp, true));
             assertTrue(s.ack(retry));
-            StorageEngine.Delivery second = s.claim(topic, grp, lease).orElseThrow();
+            StorageEngine.Delivery second = s.claim(topic, grp, lease).orElseThrow(NoSuchElementException::new);
             assertEquals(tail, second.id());
             assertTrue(s.ack(second));
         }
         Instant due = Instant.now().plusMillis(400);
         api.send(new Message(topic, "later").at(due));
-        assertTrue(s.claim(topic, "a", lease).isEmpty());
+        assertFalse(s.claim(topic, "a", lease).isPresent());
         Thread.sleep(450);
         assertTrue(s.claim(topic, "a", lease).isPresent());
 
@@ -141,13 +142,13 @@ public final class StoreContract {
         assertTrue(new RippleWorker(s, "skip", "g", lease, Duration.ZERO, skip).poll());
         assertEquals(
                 UnprocessableMessageException.class.getName(),
-                s.failure(poison, "g").orElseThrow());
-        StorageEngine.Delivery allowed = s.claim("skip", "g", lease).orElseThrow();
+                s.failure(poison, "g").orElseThrow(NoSuchElementException::new));
+        StorageEngine.Delivery allowed = s.claim("skip", "g", lease).orElseThrow(NoSuchElementException::new);
         assertEquals(following, allowed.id());
         assertFalse(s.redrive(poison, "g"));
         assertTrue(s.ack(allowed));
         assertTrue(s.redrive(poison, "g"));
-        StorageEngine.Delivery recovered = s.claim("skip", "g", lease).orElseThrow();
+        StorageEngine.Delivery recovered = s.claim("skip", "g", lease).orElseThrow(NoSuchElementException::new);
         assertEquals(poison, recovered.id());
         assertTrue(s.ack(recovered));
         verifyBatch(s, api, lease);
@@ -166,18 +167,19 @@ public final class StoreContract {
         Message first = new Message(topic, "first").ordered("key");
         Message second = new Message(topic, "second").ordered("key").businessKey("only-once");
         Message normal = new Message(topic, "plain");
-        List<UUID> ids = store.appendBatch(List.of(first, second, second, normal,
+        List<UUID> ids = store.appendBatch(Arrays.asList(first, second, second, normal,
                 normal.at(Instant.now().plusSeconds(3600))));
         assertEquals(ids.get(1), ids.get(2));
         List<StorageEngine.Delivery> claimed = peer.claimBatch(topic, "g", lease, 8);
         assertEquals(2, claimed.size());
-        assertEquals(Set.of(ids.get(0), ids.get(3)), Set.of(claimed.get(0).id(), claimed.get(1).id()));
+        assertEquals(new HashSet<>(Arrays.asList(ids.get(0), ids.get(3))),
+                new HashSet<>(Arrays.asList(claimed.get(0).id(), claimed.get(1).id())));
         assertNotEquals(claimed.get(0).lease(), claimed.get(1).lease());
         assertTrue(store.claimBatch(topic, "g", lease, 8).isEmpty());
         for (StorageEngine.Delivery delivery : claimed) {
             assertTrue(peer.ack(delivery));
         }
-        StorageEngine.Delivery tail = store.claim(topic, "g", lease).orElseThrow();
+        StorageEngine.Delivery tail = store.claim(topic, "g", lease).orElseThrow(NoSuchElementException::new);
         assertEquals(ids.get(1), tail.id());
         assertTrue(store.ack(tail));
         assertTrue(store.cancel(ids.get(4), "g"));
@@ -220,7 +222,9 @@ public final class StoreContract {
                     while (true) {
                         List<StorageEngine.Delivery> deliveries = batch
                                 ? reader.claimBatch(load, "g", lease, 8)
-                                : reader.claim(load, "g", lease).stream().toList();
+                                : reader.claim(load, "g", lease)
+                                        .map(Collections::singletonList)
+                                        .orElseGet(Collections::emptyList);
                         if (deliveries.isEmpty()) {
                             return null;
                         }
@@ -260,15 +264,15 @@ public final class StoreContract {
         UUID head = store.append(new Message(topic, "head").ordered("key"));
         UUID tail = store.append(new Message(topic, "tail").ordered("key"));
         StorageEngine.Delivery stale =
-                store.claim(topic, "g", Duration.ofMillis(100)).orElseThrow();
+                store.claim(topic, "g", Duration.ofMillis(100)).orElseThrow(NoSuchElementException::new);
         assertEquals(head, stale.id());
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         Optional<StorageEngine.Delivery> next;
         do {
             Thread.sleep(15);
             next = store.claim(topic, "g", lease);
-        } while (next.isEmpty() && System.nanoTime() < deadline);
-        StorageEngine.Delivery owner = next.orElseThrow();
+        } while (!next.isPresent() && System.nanoTime() < deadline);
+        StorageEngine.Delivery owner = next.orElseThrow(NoSuchElementException::new);
         assertEquals(head, owner.id());
         assertEquals(2, owner.attempt());
         assertNotEquals(stale.lease(), owner.lease());
@@ -277,9 +281,9 @@ public final class StoreContract {
         assertFalse(store.fail(stale, true, "stale"));
         assertFalse(store.deadLetter(stale));
         assertFalse(store.ack(stale));
-        assertTrue(store.claim(topic, "g", lease).isEmpty());
+        assertFalse(store.claim(topic, "g", lease).isPresent());
         assertTrue(store.ack(owner));
-        StorageEngine.Delivery last = store.claim(topic, "g", lease).orElseThrow();
+        StorageEngine.Delivery last = store.claim(topic, "g", lease).orElseThrow(NoSuchElementException::new);
         assertEquals(tail, last.id());
         assertTrue(store.ack(last));
     }
@@ -288,7 +292,7 @@ public final class StoreContract {
         store.subscribe("dedup", "g");
         Message message = new Message("dedup", "first").businessKey("order-1");
         assertThrows(RuntimeException.class, () -> store.appendBatch(
-                List.of(message, new Message("no-dedup-sub", "fail"))));
+                Arrays.asList(message, new Message("no-dedup-sub", "fail"))));
         ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
             CyclicBarrier barrier = new CyclicBarrier(4);
@@ -296,14 +300,14 @@ public final class StoreContract {
                 barrier.await(5, TimeUnit.SECONDS);
                 return store.append(message);
             };
-            List<Future<UUID>> results = pool.invokeAll(List.of(send, send, send, send));
+            List<Future<UUID>> results = pool.invokeAll(Arrays.asList(send, send, send, send));
             UUID id = results.get(0).get();
             for (Future<UUID> result : results) {
                 assertEquals(id, result.get());
             }
-            assertEquals(List.of(id, id), store.appendBatch(List.of(message, message)));
+            assertEquals(Arrays.asList(id, id), store.appendBatch(Arrays.asList(message, message)));
             assertEquals(1, store.pending("dedup", "g", false));
-            assertTrue(store.ack(store.claim("dedup", "g", lease).orElseThrow()));
+            assertTrue(store.ack(store.claim("dedup", "g", lease).orElseThrow(NoSuchElementException::new)));
             assertEquals(id, store.append(message));
             assertEquals(0, store.pending("dedup", "g", false));
             assertEquals(1, store.admin().messages("dedup", 0, 10).size());
@@ -322,28 +326,28 @@ public final class StoreContract {
         Message tail = new Message(topic, "tail").ordered("key");
         assertThrows(
                 IllegalStateException.class,
-                () -> api.sendBatch(List.of(head, new Message("unregistered", "fail"))));
+                () -> api.sendBatch(Arrays.asList(head, new Message("unregistered", "fail"))));
         assertEquals(0, s.pending(topic, "one", false));
         assertTrue(s.admin().messages(topic, 0, 10).isEmpty());
         List<UUID> ids =
-                api.sendBatchAsync(List.of(head, tail), ForkJoinPool.commonPool())
+                api.sendBatchAsync(Arrays.asList(head, tail), ForkJoinPool.commonPool())
                         .get(5, TimeUnit.SECONDS);
-        assertTrue(s.claim(topic, "one", lease).isEmpty());
+        assertFalse(s.claim(topic, "one", lease).isPresent());
         assertTrue(api.cancel(ids.get(0), "one"));
         assertFalse(api.cancel(ids.get(0), "one"));
-        StorageEngine.Delivery next = s.claim(topic, "one", lease).orElseThrow();
+        StorageEngine.Delivery next = s.claim(topic, "one", lease).orElseThrow(NoSuchElementException::new);
         assertEquals(ids.get(1), next.id());
         assertFalse(api.cancel(next.id(), "one"));
         assertFalse(api.reschedule(next.id(), "one", Instant.now()));
         assertTrue(s.ack(next));
-        assertTrue(s.claim(topic, "two", lease).isEmpty());
+        assertFalse(s.claim(topic, "two", lease).isPresent());
         assertTrue(api.reschedule(ids.get(0), "two", Instant.now().minusSeconds(1)));
-        StorageEngine.Delivery first = s.claim(topic, "two", lease).orElseThrow();
+        StorageEngine.Delivery first = s.claim(topic, "two", lease).orElseThrow(NoSuchElementException::new);
         assertEquals(ids.get(0), first.id());
         assertTrue(s.retry(first, Duration.ZERO));
         assertFalse(api.cancel(first.id(), "two"));
         for (UUID id : ids) {
-            StorageEngine.Delivery d = s.claim(topic, "two", lease).orElseThrow();
+            StorageEngine.Delivery d = s.claim(topic, "two", lease).orElseThrow(NoSuchElementException::new);
             assertEquals(id, d.id());
             assertTrue(s.ack(d));
         }

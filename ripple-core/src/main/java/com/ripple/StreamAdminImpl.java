@@ -5,7 +5,10 @@ import com.ripple.api.monitor.*;
 import com.ripple.api.simple.util.TopicConstant;
 
 import java.time.Instant;
-import java.util.*;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Collectors;
 
 /** StreamAdmin implementation over Ripple's storage SPI. */
 public final class StreamAdminImpl implements StreamAdmin {
@@ -20,7 +23,8 @@ public final class StreamAdminImpl implements StreamAdmin {
     }
 
     static void validate(String name) {
-        if (name.isBlank()
+        if (name == null
+            || name.trim().isEmpty()
             || name.contains("%RETRY%")
             || name.startsWith("@broadcast:")
             || name.chars().anyMatch(Character::isWhitespace)) {
@@ -91,7 +95,7 @@ public final class StreamAdminImpl implements StreamAdmin {
                         admin.groups(t.name()).stream()
                                 .filter(g -> g.name().equals(name) || g.name().startsWith(prefix))
                                 .map(g -> new Binding(t.name(), g.name())))
-                .toList();
+                .collect(Collectors.toList());
     }
 
     public boolean existGroup(String name) {
@@ -149,18 +153,25 @@ public final class StreamAdminImpl implements StreamAdmin {
                                                                 .groupName(c.group())
                                                                 .renewTime(c.heartbeat().toString())
                                                                 .build())
-                                                .toList())
+                                                .collect(Collectors.toList()))
                                 .build())
-                .toList();
+                .collect(Collectors.toList());
     }
 
-    private record Binding(String topic, String group) {
+    private static final class Binding {
+        private final String topic;
+        private final String group;
+
+        Binding(String topic, String group) {
+            this.topic = topic;
+            this.group = group;
+        }
     }
 
     public List<MonitorGroup> getGroupForTopic(String name) {
         return topic(name)
                 .map(t -> groups(t, admin.clients(Instant.now().minusSeconds(30))))
-                .orElse(List.of());
+                .orElse(Collections.emptyList());
     }
 
     public List<MonitorTopic> monitorAll() {
@@ -173,6 +184,6 @@ public final class StreamAdminImpl implements StreamAdmin {
                                 .maxOffset(t.max())
                                 .groups(groups(t, clients))
                                 .build())
-                .toList();
+                .collect(Collectors.toList());
     }
 }

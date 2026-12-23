@@ -3,12 +3,25 @@ package com.ripple;
 import com.ripple.api.util.NamedThreadFactory;
 
 import java.time.Instant;
-import java.util.*;
-import java.util.concurrent.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /** Lifecycle calls are serialized by DefaultBroker. Subscription handles may close independently. */
 final class BrokerRuntime {
-    private static final System.Logger LOG = System.getLogger(BrokerRuntime.class.getName());
+    private static final Logger LOG = Logger.getLogger(BrokerRuntime.class.getName());
     private final FlowControl flow;
     private final StorageEngine storage;
     private final String instance;
@@ -22,8 +35,14 @@ final class BrokerRuntime {
     private AutoCloseable listener;
     private boolean started;
 
-    BrokerRuntime(StorageEngine storage, String instance, boolean notifications, long retention,
-                  BrokerTiming timing, int maxInFlight, FlowControl flow) {
+    BrokerRuntime(
+            StorageEngine storage,
+            String instance,
+            boolean notifications,
+            long retention,
+            BrokerTiming timing,
+            int maxInFlight,
+            FlowControl flow) {
         this.flow = flow;
         this.storage = storage;
         this.instance = instance;
@@ -36,20 +55,20 @@ final class BrokerRuntime {
     Set<String> subscribedTopics() {
         Set<String> topics = new HashSet<>();
         clients.values().forEach(client -> topics.add(client.worker.topic()));
-        return Set.copyOf(topics);
+        return Collections.unmodifiableSet(topics);
     }
 
     Set<String> getSubGroups() {
         HashSet<String> groups = new HashSet<String>();
         clients.values().forEach(client -> groups.add(client.group));
-        return Set.copyOf(groups);
+        return Collections.unmodifiableSet(groups);
     }
 
     private void guarded(Runnable task) {
         try {
             task.run();
         } catch (RuntimeException error) {
-            LOG.log(System.Logger.Level.WARNING, "Broker maintenance failed", error);
+            LOG.log(Level.WARNING, "Broker maintenance failed", error);
         }
     }
 
@@ -95,8 +114,9 @@ final class BrokerRuntime {
     }
 
     Subscription attach(RippleWorker worker, int threads) {
-        String contract = worker.handler() instanceof DeliveryHandler handler
-                ? handler.subscriptionContract() : "";
+        String contract = worker.handler() instanceof DeliveryHandler
+                ? ((DeliveryHandler) worker.handler()).subscriptionContract()
+                : "";
         storage.subscribe(worker.topic(), worker.group(), contract);
         if (notifications && listener == null) {
             listener = storage.listen(() -> clients.values().forEach(Subscription::wake));
@@ -119,7 +139,7 @@ final class BrokerRuntime {
         }
         started = false;
         maintenance.shutdownNow();
-        List<Subscription> active = List.copyOf(clients.values());
+        List<Subscription> active = Collections.unmodifiableList(new ArrayList<>(clients.values()));
         active.forEach(Subscription::quiesce);
         long deadline = System.nanoTime() + timing.shutdownTimeout().toNanos();
         active.forEach(client -> client.pool.drain(deadline));
@@ -128,7 +148,7 @@ final class BrokerRuntime {
             try {
                 listener.close();
             } catch (Exception e) {
-                LOG.log(System.Logger.Level.WARNING, "Notification shutdown failed", e);
+                LOG.log(Level.WARNING, "Notification shutdown failed", e);
             }
             listener = null;
         }
@@ -153,7 +173,9 @@ final class BrokerRuntime {
         private void renew() {
             storage.admin()
                     .heartbeat(
-                            worker.topic(), group, instance.isBlank() ? id.toString() : instance);
+                            worker.topic(),
+                            group,
+                            instance == null || instance.trim().isEmpty() ? id.toString() : instance);
         }
 
         private void wake() {

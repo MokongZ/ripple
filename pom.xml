@@ -3,13 +3,13 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.5.7</version>
+        <version>2.7.10</version>
         <relativePath/>
     </parent>
     <groupId>com.ripple</groupId>
     <artifactId>ripplemq</artifactId>
     <name>RippleMQ</name>
-    <version>0.2.0</version>
+    <version>0.2.0-jdk8</version>
     <packaging>pom</packaging>
     <description>Lightweight, brokerless, database-backed message queue and transactional event bus for Java and Spring Boot.</description>
     <url>https://github.com/MokongZ/ripple</url>
@@ -25,7 +25,7 @@
         <connection>scm:git:https://github.com/MokongZ/ripple.git</connection>
     </scm>
     <properties>
-        <java.version>17</java.version>
+        <java.version>1.8</java.version>
     </properties>
     <modules>
         <module>ripple-storage-tck</module>
@@ -73,6 +73,15 @@
         </plugins>
     </build>
     <profiles>
+        <profile>
+            <id>jdk9-plus-release-8</id>
+            <activation>
+                <jdk>[9,)</jdk>
+            </activation>
+            <properties>
+                <maven.compiler.release>8</maven.compiler.release>
+            </properties>
+        </profile>
         <profile>
             <id>local-release</id>
             <build>

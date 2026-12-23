@@ -3,6 +3,7 @@ package com.ripple;
 import com.ripple.StorageEngine.Delivery;
 
 import java.time.Duration;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Iterator;
@@ -77,8 +78,10 @@ public final class FlowControl {
         }
         if (!async.tryAcquire(count)) {
             rejected.increment();
-            return CompletableFuture.failedFuture(new RippleException(
+            CompletableFuture<T> failed = new CompletableFuture<>();
+            failed.completeExceptionally(new RippleException(
                     RippleFailure.Code.BACKPRESSURE, "Async message capacity exhausted"));
+            return failed;
         }
         CompletableFuture<T> result = new CompletableFuture<>();
         AtomicBoolean acquired = new AtomicBoolean(true);
@@ -110,7 +113,7 @@ public final class FlowControl {
     }
 
     Map<String, Integer> admit(List<Message> messages) {
-        Map<String, Integer> counts = Map.of();
+        Map<String, Integer> counts = Collections.emptyMap();
         if (policy.maxBacklog() > 0 || !policy.topicProducerQps().isEmpty()) {
             counts = new HashMap<>();
             for (Message message : messages) {
@@ -210,13 +213,34 @@ public final class FlowControl {
         }
     }
 
-    private record BacklogSnapshot(long observed, long localDelta, long sampledAtNanos, long totalCommitted) {
+    private static final class BacklogSnapshot {
+        private final long observed;
+        private final long localDelta;
+        private final long sampledAtNanos;
+        private final long totalCommitted;
+
+        BacklogSnapshot(long observed, long localDelta, long sampledAtNanos, long totalCommitted) {
+            this.observed = observed;
+            this.localDelta = localDelta;
+            this.sampledAtNanos = sampledAtNanos;
+            this.totalCommitted = totalCommitted;
+        }
+
+        long sampledAtNanos() {
+            return sampledAtNanos;
+        }
+
+        long totalCommitted() {
+            return totalCommitted;
+        }
+
         long estimated() {
             return observed + localDelta;
         }
 
         BacklogSnapshot withAdded(int amount) {
-            return new BacklogSnapshot(observed, localDelta + amount, sampledAtNanos, totalCommitted + amount);
+            return new BacklogSnapshot(
+                    observed, localDelta + amount, sampledAtNanos, totalCommitted + amount);
         }
     }
 
@@ -259,7 +283,10 @@ public final class FlowControl {
             return storage.claim(topic, group, lease);
         }
         List<Delivery> result = receive(topic, group, 1,
-                ignored -> storage.claim(topic, group, lease).stream().toList());
+                ignored -> {
+                    Optional<Delivery> next = storage.claim(topic, group, lease);
+                    return next.isPresent() ? Collections.singletonList(next.get()) : Collections.emptyList();
+                });
         return result.stream().findFirst();
     }
 
@@ -274,7 +301,7 @@ public final class FlowControl {
         int size = quota == null ? requested : quota.count();
         if (size == 0) {
             deferred.increment();
-            return List.of();
+            return Collections.emptyList();
         }
         int actual = 0;
         try {
@@ -287,7 +314,7 @@ public final class FlowControl {
                 throw failure;
             }
             deferred.increment();
-            return List.of();
+            return Collections.emptyList();
         } finally {
             if (quota != null) {
                 rates.finish(quota, actual);

@@ -1,7 +1,7 @@
 package com.ripple;
 
+import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.time.Instant;
 import java.util.*;
@@ -67,7 +67,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
     }
 
     public void createTopic(String topic) {
-        if (topic.isBlank()) {
+        if (topic == null || topic.trim().isEmpty()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");
         }
         transaction(c -> update(c, createTopicSql(), topic));
@@ -88,10 +88,8 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     public List<Topic> topics() {
         return list(
-                """
-                        SELECT c.topic,count(h.id),min(h.seq),max(h.seq),c.policy FROM #catalog c
-                        LEFT JOIN #history h ON h.topic=c.topic GROUP BY c.topic,c.policy ORDER BY 2 DESC,1
-                        """,
+                "SELECT c.topic,count(h.id),min(h.seq),max(h.seq),c.policy FROM #catalog c "
+                        + "LEFT JOIN #history h ON h.topic=c.topic GROUP BY c.topic,c.policy ORDER BY 2 DESC,1",
                 r ->
                         new Topic(
                                 r.getString(1),
@@ -103,11 +101,9 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     public List<Group> groups(String topic) {
         return list(
-                """
-                        SELECT s.grp,count(p.id),min(p.seq),sum(CASE WHEN p.dead THEN 1 ELSE 0 END)
-                        FROM #sub s LEFT JOIN #outstanding p ON s.topic=p.topic AND s.grp=p.grp
-                        WHERE s.topic=? GROUP BY s.grp ORDER BY s.grp
-                        """,
+                "SELECT s.grp,count(p.id),min(p.seq),sum(CASE WHEN p.dead THEN 1 ELSE 0 END) "
+                        + "FROM #sub s LEFT JOIN #outstanding p ON s.topic=p.topic AND s.grp=p.grp "
+                        + "WHERE s.topic=? GROUP BY s.grp ORDER BY s.grp",
                 r -> new Group(r.getString(1), r.getLong(2), r.getLong(3), r.getLong(4)),
                 topic);
     }
@@ -145,12 +141,12 @@ public abstract class JdbcAdmin implements RippleAdmin {
                     }
                 }
             }
-            boolean deleted = update(c, """
-                    DELETE FROM #catalog WHERE topic=?
-                    AND NOT EXISTS (SELECT 1 FROM #sub WHERE topic=?)
-                    AND NOT EXISTS (SELECT 1 FROM #history WHERE topic=?)
-                    AND NOT EXISTS (SELECT 1 FROM #message_tx WHERE topic=? AND tx_state='PREPARED')
-                    """, topic, topic, topic, topic) > 0;
+            boolean deleted = update(c,
+                    "DELETE FROM #catalog WHERE topic=? "
+                            + "AND NOT EXISTS (SELECT 1 FROM #sub WHERE topic=?) "
+                            + "AND NOT EXISTS (SELECT 1 FROM #history WHERE topic=?) "
+                            + "AND NOT EXISTS (SELECT 1 FROM #message_tx WHERE topic=? AND tx_state='PREPARED')",
+                    topic, topic, topic, topic) > 0;
             if (deleted && !prefix.isEmpty()) {
                 update(c, "DELETE FROM #consumer_dedup WHERE topic=?", topic);
                 update(c, "DELETE FROM #sequence_cursor WHERE topic=?", topic);
@@ -237,12 +233,25 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     private List<Metadata> search(String topic, String name, String value, long from, int limit) {
         validateLimit(limit);
-        String needle = "&" + name + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8) + "&";
-        String match = switch (prefix) {
-            case "ripple." -> "strpos('&'||headers||'&',?)>0";
-            case "ripple_" -> "LOCATE(BINARY ?,CONCAT('&',headers,'&'))>0";
-            default -> "instr('&'||headers||'&',?)>0";
-        };
+        String encoded;
+        try {
+            encoded = URLEncoder.encode(value, "UTF-8");
+        } catch (UnsupportedEncodingException impossible) {
+            throw new AssertionError(impossible);
+        }
+        String needle = "&" + name + "=" + encoded + "&";
+        String match;
+        switch (prefix) {
+            case "ripple.":
+                match = "strpos('&'||headers||'&',?)>0";
+                break;
+            case "ripple_":
+                match = "LOCATE(BINARY ?,CONCAT('&',headers,'&'))>0";
+                break;
+            default:
+                match = "instr('&'||headers||'&',?)>0";
+                break;
+        }
         String base = metadataQuery() + " WHERE topic=? AND seq>=? AND ";
         String order = " ORDER BY seq LIMIT ?";
         if (name.equals("traceId") && value.length() == 36) {

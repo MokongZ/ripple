@@ -6,14 +6,18 @@ final class HistoryProjection {
     }
 
     static String trace(String prefix) {
-        return switch (prefix) {
-            case "ripple." -> "substring('&' || headers from '&(traceId=[^&]*)')";
-            case "ripple_" -> "CASE WHEN LOCATE(BINARY '&traceId=',CONCAT('&',headers))>0 "
-                    + "THEN CONCAT('traceId=',SUBSTRING_INDEX(SUBSTRING_INDEX("
-                    + "CONCAT('&',headers), '&traceId=', -1), '&', 1)) END";
-            case "" -> sqlite();
-            default -> "headers";
-        };
+        switch (prefix) {
+            case "ripple.":
+                return "substring('&' || headers from '&(traceId=[^&]*)')";
+            case "ripple_":
+                return "CASE WHEN LOCATE(BINARY '&traceId=',CONCAT('&',headers))>0 "
+                        + "THEN CONCAT('traceId=',SUBSTRING_INDEX(SUBSTRING_INDEX("
+                        + "CONCAT('&',headers), '&traceId=', -1), '&', 1)) END";
+            case "":
+                return sqlite();
+            default:
+                return "headers";
+        }
     }
 
     private static String sqlite() {

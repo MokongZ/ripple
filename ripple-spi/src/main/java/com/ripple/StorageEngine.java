@@ -2,7 +2,9 @@ package com.ripple;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -60,12 +62,15 @@ public interface StorageEngine {
     /** At most limit deliveries. Each lease starts at claim time and must be settled separately. */
     default List<Delivery> claimBatch(String topic, String group, Duration lease, int limit) {
         validateClaim(lease, limit);
-        return claim(topic, group, lease).stream().toList();
+        Optional<Delivery> next = claim(topic, group, lease);
+        return next.isPresent() ? Collections.singletonList(next.get()) : Collections.emptyList();
     }
 
     static void validateClaim(Duration lease, int limit) {
         if (lease.toMillis() < 1 || limit < 1 || limit > 256) {
-            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Positive lease and batch size 1..256 required");
+            throw new RippleArgumentException(
+                    RippleFailure.Code.INVALID_ARGUMENT,
+                    "Positive lease and batch size 1..256 required");
         }
     }
 
@@ -105,9 +110,77 @@ public interface StorageEngine {
 
     int purge(Instant before);
 
-    record Delivery(UUID id, String group, UUID lease, Message message, int attempt, long offset) {
+    final class Delivery {
+        private final UUID id;
+        private final String group;
+        private final UUID lease;
+        private final Message message;
+        private final int attempt;
+        private final long offset;
+
+        public Delivery(UUID id, String group, UUID lease, Message message, int attempt, long offset) {
+            this.id = id;
+            this.group = group;
+            this.lease = lease;
+            this.message = message;
+            this.attempt = attempt;
+            this.offset = offset;
+        }
+
         public Delivery(UUID id, String group, UUID lease, Message message, int attempt) {
             this(id, group, lease, message, attempt, 0);
+        }
+
+        public UUID id() {
+            return id;
+        }
+
+        public String group() {
+            return group;
+        }
+
+        public UUID lease() {
+            return lease;
+        }
+
+        public Message message() {
+            return message;
+        }
+
+        public int attempt() {
+            return attempt;
+        }
+
+        public long offset() {
+            return offset;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof Delivery)) {
+                return false;
+            }
+            Delivery that = (Delivery) o;
+            return attempt == that.attempt
+                    && offset == that.offset
+                    && Objects.equals(id, that.id)
+                    && Objects.equals(group, that.group)
+                    && Objects.equals(lease, that.lease)
+                    && Objects.equals(message, that.message);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(id, group, lease, message, attempt, offset);
+        }
+
+        @Override
+        public String toString() {
+            return "Delivery[id=" + id + ", group=" + group + ", lease=" + lease
+                    + ", message=" + message + ", attempt=" + attempt + ", offset=" + offset + "]";
         }
     }
 

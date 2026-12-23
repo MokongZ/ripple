@@ -19,6 +19,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
 
 @AutoConfiguration(
@@ -76,7 +77,8 @@ public class RippleAutoConfiguration {
         DefaultBroker broker = new DefaultBroker(storage, settings.instance(), settings.maxBytes(),
                 settings.notifications(), settings.retention(), settings.rule(), settings.timing(),
                 settings.maxInFlight(), settings.sendPolicy(), limits);
-        if (pool != null && transactionSource instanceof TransactionAwareDataSourceProxy proxy) {
+        if (pool != null && transactionSource instanceof TransactionAwareDataSourceProxy) {
+            TransactionAwareDataSourceProxy proxy = (TransactionAwareDataSourceProxy) transactionSource;
             broker.flow().storageAvailable(() -> {
                 if (TransactionSynchronizationManager.hasResource(proxy.getTargetDataSource())) {
                     return true;
@@ -92,7 +94,8 @@ public class RippleAutoConfiguration {
 
     private DataSourcePoolMetadata monitoredPool(ObjectProvider<DataSourcePoolMetadataProvider> pools,
                                                  int reserve) {
-        if (transactionSource instanceof TransactionAwareDataSourceProxy proxy) {
+        if (transactionSource instanceof TransactionAwareDataSourceProxy) {
+            TransactionAwareDataSourceProxy proxy = (TransactionAwareDataSourceProxy) transactionSource;
             DataSource source = proxy.getTargetDataSource();
             // Lazy pools expose neither live usage nor their effective defaults until first use.
             try (Connection connection = source.getConnection()) {
@@ -133,7 +136,8 @@ public class RippleAutoConfiguration {
     @Bean
     TransactionRecovery rippleTransactionRecovery(RippleTemplate template,
             ObjectProvider<TransactionChecker> checkers, RippleSettings settings) {
-        return new TransactionRecovery(template, checkers.orderedStream().toList(),
+        return new TransactionRecovery(template,
+                checkers.orderedStream().collect(Collectors.toList()),
                 settings.pollMillis(), settings.retryMillis(), settings.maxChecks());
     }
 
@@ -154,11 +158,6 @@ public class RippleAutoConfiguration {
     ApplicationListener<PayloadApplicationEvent<RippleEventBridge.Outbox>> rippleOutboxListener(
             RippleEventBridge bridge) {
         return new ApplicationListener<PayloadApplicationEvent<RippleEventBridge.Outbox>>() {
-            @Override
-            public boolean supportsAsyncExecution() {
-                return false;
-            }
-
             @Override
             public void onApplicationEvent(PayloadApplicationEvent<RippleEventBridge.Outbox> event) {
                 bridge.onOutbox(event.getPayload());

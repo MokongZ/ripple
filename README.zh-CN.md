@@ -1,11 +1,11 @@
 # RippleMQ
 
 > **One event. Endless ripples.**
-> 面向 Java 17 与 Spring Boot 3.5 的**基于关系型数据库的轻量级无 Broker 消息队列与事务事件总线**——直接复用业务现有数据库，**无需独立部署 Broker、NameServer、Redis 或 Quartz**。
+> 面向 Java 8 与 Spring Boot 2.7 的**基于关系型数据库的轻量级无 Broker 消息队列与事务事件总线**（`release-0.2-jdk8` 分支；Java 17 & Spring Boot 3.5 请见 `master` 分支）——直接复用业务现有数据库，**无需独立部署 Broker、NameServer、Redis 或 Quartz**。
 
 [![CI](https://github.com/MokongZ/ripple/actions/workflows/ci.yml/badge.svg)](https://github.com/MokongZ/ripple/actions/workflows/ci.yml)
-[![Java](https://img.shields.io/badge/Java-17%2B-ED8B00?logo=openjdk&logoColor=white)](pom.xml)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F?logo=springboot&logoColor=white)](pom.xml)
+[![Java](https://img.shields.io/badge/Java-8%2B-ED8B00?logo=openjdk&logoColor=white)](pom.xml)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-2.7-6DB33F?logo=springboot&logoColor=white)](pom.xml)
 [![Storage](https://img.shields.io/badge/Storage-PostgreSQL%20%7C%20MySQL%20%7C%20SQLite-336791)](docs/ARCHITECTURE.zh-CN.md)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
@@ -65,7 +65,7 @@ bash console-demo.sh
         <dependency>
             <groupId>com.ripple</groupId>
             <artifactId>ripple-bom</artifactId>
-            <version>0.2.0</version>
+            <version>0.2.0-jdk8</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>

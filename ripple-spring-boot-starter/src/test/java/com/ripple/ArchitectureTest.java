@@ -5,43 +5,59 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.xpath.XPath;
+import javax.xml.xpath.XPathConstants;
 import javax.xml.xpath.XPathFactory;
-import javax.xml.xpath.XPathNodes;
 
 class ArchitectureTest {
-    private static final Map<String, Set<String>> ALLOWED = Map.ofEntries(
-            Map.entry("api", Set.of()),
-            Map.entry("spi", Set.of("api")),
-            Map.entry("core", Set.of("spi")),
-            Map.entry("client", Set.of("core")),
-            Map.entry("spring", Set.of("client")),
-            Map.entry("redis", Set.of()),
-            Map.entry("storage-jdbc", Set.of("spi")),
-            Map.entry("storage-postgresql", Set.of("storage-jdbc")),
-            Map.entry("storage-mysql", Set.of("storage-jdbc")),
-            Map.entry("storage-file", Set.of("storage-jdbc")),
-            Map.entry("storage-tck", Set.of("core")),
-            Map.entry("spring-boot-starter", Set.of("spring", "storage-postgresql")),
-            Map.entry("spring-boot-starter-mysql", Set.of("spring", "storage-mysql", "redis")),
-            Map.entry("console", Set.of("storage-postgresql", "storage-mysql", "storage-file")),
-            Map.entry("benchmark", Set.of("core", "storage-postgresql", "storage-mysql", "storage-file")),
-            Map.entry("example", Set.of("spring", "storage-file")),
-            Map.entry("bom", Set.of()));
+    private static final Map<String, Set<String>> ALLOWED = allowed();
+    private static final Set<String> PURE_MODULES =
+            new HashSet<>(Arrays.asList("api", "spi", "core", "client", "storage-jdbc"));
+
+    private static Map<String, Set<String>> allowed() {
+        Map<String, Set<String>> map = new HashMap<>();
+        map.put("api", Collections.emptySet());
+        map.put("spi", set("api"));
+        map.put("core", set("spi"));
+        map.put("client", set("core"));
+        map.put("spring", set("client"));
+        map.put("redis", Collections.emptySet());
+        map.put("storage-jdbc", set("spi"));
+        map.put("storage-postgresql", set("storage-jdbc"));
+        map.put("storage-mysql", set("storage-jdbc"));
+        map.put("storage-file", set("storage-jdbc"));
+        map.put("storage-tck", set("core"));
+        map.put("spring-boot-starter", set("spring", "storage-postgresql"));
+        map.put("spring-boot-starter-mysql", set("spring", "storage-mysql", "redis"));
+        map.put("console", set("storage-postgresql", "storage-mysql", "storage-file"));
+        map.put("benchmark", set("core", "storage-postgresql", "storage-mysql", "storage-file"));
+        map.put("example", set("spring", "storage-file"));
+        map.put("bom", Collections.emptySet());
+        return Collections.unmodifiableMap(map);
+    }
+
+    private static Set<String> set(String... values) {
+        return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(values)));
+    }
 
     private static boolean permitted(String module, String group, String artifact) {
         if (artifact.startsWith("ripple-") || group.equals("com.ripple")) {
             return artifact.startsWith("ripple-")
                     && ALLOWED.get(module).contains(artifact.substring("ripple-".length()));
         }
-        if (Set.of("api", "spi", "core", "client", "storage-jdbc").contains(module)) {
+        if (PURE_MODULES.contains(module)) {
             return false;
         }
         return !module.startsWith("storage-") || !group.startsWith("org.springframework");
@@ -55,22 +71,26 @@ class ArchitectureTest {
 
     @Test
     void productionDependenciesFollowModuleBoundaries() throws Exception {
-        Path root = Path.of("").toAbsolutePath();
+        Path root = Paths.get("").toAbsolutePath();
         while (root != null && !Files.isDirectory(root.resolve("ripple-spi"))) {
             root = root.getParent();
         }
         assertNotNull(root);
         XPath query = XPathFactory.newInstance().newXPath();
         Set<String> seen = new HashSet<>();
-        for (Node entry : query.evaluateExpression("/project/modules/module",
-                read(root.resolve("pom.xml")), XPathNodes.class)) {
+        NodeList modules = (NodeList) query.evaluate(
+                "/project/modules/module", read(root.resolve("pom.xml")), XPathConstants.NODESET);
+        for (int i = 0; i < modules.getLength(); i++) {
+            Node entry = modules.item(i);
             String directory = entry.getTextContent().trim();
             String module = directory.replaceFirst("^ripple-", "");
             assertTrue(ALLOWED.containsKey(module), directory);
             seen.add(module);
             Document pom = read(root.resolve(directory).resolve("pom.xml"));
             String dependencies = "(/project|/project/profiles/profile)/dependencies/dependency";
-            for (Node dependency : query.evaluateExpression(dependencies, pom, XPathNodes.class)) {
+            NodeList deps = (NodeList) query.evaluate(dependencies, pom, XPathConstants.NODESET);
+            for (int j = 0; j < deps.getLength(); j++) {
+                Node dependency = deps.item(j);
                 if ("test".equals(query.evaluate("normalize-space(scope)", dependency))) {
                     continue;
                 }

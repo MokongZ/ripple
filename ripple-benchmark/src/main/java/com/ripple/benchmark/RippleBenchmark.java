@@ -19,14 +19,15 @@ import com.zaxxer.hikari.HikariPoolMXBean;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -57,7 +58,7 @@ public final class RippleBenchmark {
     public List<LatencyStats> run() throws Exception {
         int baselineThreads = ManagementFactory.getThreadMXBean().getThreadCount();
         if ("file".equals(config.storage())) {
-            Files.createFile(Path.of(config.file()));
+            Files.createFile(Paths.get(config.file()));
         }
         try (HikariDataSource dataSource = openDataSource()) {
             if (dataSource != null && config.purge()) {
@@ -67,7 +68,7 @@ public final class RippleBenchmark {
                 }
             }
             StorageEngine storage = openStorage(dataSource);
-            try (AutoCloseable resource = storage instanceof AutoCloseable closeable ? closeable : null) {
+            try (AutoCloseable resource = storage instanceof AutoCloseable ? (AutoCloseable) storage : null) {
                 if (!storage.admin().topics().isEmpty()) {
                     throw new IllegalStateException("Benchmark requires an empty dedicated database");
                 }
@@ -82,7 +83,8 @@ public final class RippleBenchmark {
 
     private List<LatencyStats> execute(StorageEngine storage, HikariDataSource dataSource) throws Exception {
         FlowPolicy flow = config.maxBacklog() > 0
-                ? new FlowPolicy(0, 0, 0, 0, config.maxBacklog(), 0, 5000, Map.of(), Map.of(), Map.of())
+                ? new FlowPolicy(0, 0, 0, 0, config.maxBacklog(), 0, 5000,
+                        Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap())
                 : FlowPolicy.UNLIMITED;
         DefaultBroker broker = new DefaultBroker(
                 storage,
@@ -99,7 +101,7 @@ public final class RippleBenchmark {
         List<LatencyStats> results = new ArrayList<>();
         try {
             RippleTemplate template = new RippleTemplate(broker);
-            String payload = "x".repeat(Math.max(1, config.payloadBytes()));
+            String payload = repeat('x', Math.max(1, config.payloadBytes()));
             String mode = config.mode();
             if ("all".equals(mode) || "throughput".equals(mode)) {
                 results.addAll(runThroughput(template, payload));
@@ -114,7 +116,7 @@ public final class RippleBenchmark {
                 results.addAll(new SoakRunner(config, broker, template, storage, dataSource).run(payload));
             }
             reportPool(dataSource);
-            return List.copyOf(results);
+            return Collections.unmodifiableList(new ArrayList<>(results));
         } finally {
             broker.close();
             if ("soak".equals(config.mode()) && dataSource != null) {
@@ -138,7 +140,7 @@ public final class RippleBenchmark {
 
     private StorageEngine openStorage(HikariDataSource dataSource) {
         StorageProvider provider = StorageProvider.select(config.storage());
-        Path file = "file".equals(config.storage()) ? Path.of(config.file()) : null;
+        Path file = "file".equals(config.storage()) ? Paths.get(config.file()) : null;
         return provider.open(() -> dataSource, file);
     }
 
@@ -413,6 +415,12 @@ public final class RippleBenchmark {
             array[i] = values.get(i);
         }
         return array;
+    }
+
+    private static String repeat(char ch, int count) {
+        char[] chars = new char[count];
+        Arrays.fill(chars, ch);
+        return new String(chars);
     }
 
     interface IndexedTask {

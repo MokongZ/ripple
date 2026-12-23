@@ -3,16 +3,20 @@ package com.ripple;
 import org.springframework.context.SmartLifecycle;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /** Only explicitly registered producer topics are eligible for automatic resolution. */
 final class TransactionRecovery implements SmartLifecycle {
-    private static final System.Logger LOG = System.getLogger(TransactionRecovery.class.getName());
+    private static final Logger LOG = Logger.getLogger(TransactionRecovery.class.getName());
     private final RippleTemplate template;
     private final List<TransactionChecker> checkers;
     private final long pollMillis;
@@ -27,7 +31,7 @@ final class TransactionRecovery implements SmartLifecycle {
         }
         this.maxChecks = maxChecks;
         this.template = template;
-        this.checkers = List.copyOf(checkers);
+        this.checkers = Collections.unmodifiableList(new ArrayList<>(checkers));
         if (pollMillis < 1 || retryMillis < 1) {
             throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Transaction intervals must be positive");
         }
@@ -35,7 +39,7 @@ final class TransactionRecovery implements SmartLifecycle {
         this.retry = Duration.ofMillis(retryMillis);
         Set<String> topics = new HashSet<>();
         for (TransactionChecker checker : checkers) {
-            if (checker.topic().isBlank() || !topics.add(checker.topic())) {
+            if (checker.topic() == null || checker.topic().trim().isEmpty() || !topics.add(checker.topic())) {
                 throw new RippleArgumentException(RippleFailure.Code.CONFIGURATION, "Invalid or duplicate checker: " + checker.topic());
             }
         }
@@ -65,7 +69,7 @@ final class TransactionRecovery implements SmartLifecycle {
                     return;
                 }
             } catch (RuntimeException failure) {
-                LOG.log(System.Logger.Level.WARNING,
+                LOG.log(Level.WARNING,
                         "Transaction check failed for " + checker.topic(), failure);
                 return;
             }

@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /** DefaultBroker lifecycle, scoped to one runtime instead of global SPI state. */
 public final class DefaultBroker implements LifeCycle, AutoCloseable {
@@ -123,7 +124,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
             message = RippleTrace.inherit(message);
             validateWrite(message);
             Message snapshot = message;
-            Map<String, Integer> counts = flow.admit(List.of(snapshot));
+            Map<String, Integer> counts = flow.admit(Collections.singletonList(snapshot));
             UUID id = producer.send(storage, snapshot.businessKey() != null,
                     () -> flow.write(counts, () -> storage.append(snapshot)));
             events.emit("APPEND", message, "", id, 0, start, null);
@@ -137,7 +138,7 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
     }
 
     public List<UUID> sendBatch(List<Message> input) {
-        List<Message> batch = input.stream().map(RippleTrace::inherit).toList();
+        List<Message> batch = input.stream().map(RippleTrace::inherit).collect(Collectors.toList());
         if (batch.isEmpty()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty batch");
         }
@@ -233,7 +234,8 @@ public final class DefaultBroker implements LifeCycle, AutoCloseable {
             RetryPolicy policy,
             int retries,
             Consumer<StorageEngine.Delivery> handler) {
-        if (threads < 1 || group.isBlank() || topic.isBlank()) {
+        if (threads < 1 || group == null || group.trim().isEmpty()
+                || topic == null || topic.trim().isEmpty()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid subscription");
         }
         if (rule == RippleAdmin.Rule.WRITE || rule == RippleAdmin.Rule.DENY) {

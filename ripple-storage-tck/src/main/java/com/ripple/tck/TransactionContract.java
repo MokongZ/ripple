@@ -9,13 +9,15 @@ import com.ripple.StorageEngine;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
+import java.util.Collections;
+import java.util.NoSuchElementException;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 public final class TransactionContract {
     private TransactionContract() {
@@ -30,11 +32,12 @@ public final class TransactionContract {
         Duration immediate = Duration.ofMillis(1);
         UUID stalled = producer.prepare(new Message("stalled", "private"), immediate);
         Thread.sleep(20);
-        MessageTransactions.Check stale = tx.claimCheck("stalled", immediate, 1).orElseThrow();
+        MessageTransactions.Check stale = tx.claimCheck("stalled", immediate, 1)
+                .orElseThrow(NoSuchElementException::new);
         Thread.sleep(20);
         assertTrue(tx.summary(1).exhausted() >= 1);
         MessageTransactions.Pending item = tx.pending(100).stream()
-                .filter(row -> row.id().equals(stalled)).findFirst().orElseThrow();
+                .filter(row -> row.id().equals(stalled)).findFirst().orElseThrow(NoSuchElementException::new);
         assertEquals(1, item.checks());
         assertTrue(tx.resume(stalled, item.generation()));
         assertFalse(tx.resume(stalled, item.generation()));
@@ -53,10 +56,10 @@ public final class TransactionContract {
         store.subscribe(topic, "g");
         Message message = new Message(topic, "payload").ordered("k").header("source", "订单");
         UUID id = producer.prepare(message, wait);
-        assertTrue(peer.transactions().claimCheck(topic, wait).isEmpty());
+        assertFalse(peer.transactions().claimCheck(topic, wait).isPresent());
         assertEquals(0, peer.pending(topic, "g", false));
         assertTrue(peer.admin().messages(topic, 0, 10).isEmpty());
-        assertTrue(peer.claim(topic, "g", wait).isEmpty());
+        assertFalse(peer.claim(topic, "g", wait).isPresent());
         ExecutorService pool = Executors.newFixedThreadPool(2);
         UUID published;
         try {
@@ -75,7 +78,7 @@ public final class TransactionContract {
             pool.shutdownNow();
         }
         assertThrows(IllegalStateException.class, () -> other.rollback(id));
-        StorageEngine.Delivery delivery = store.claim(topic, "g", wait).orElseThrow();
+        StorageEngine.Delivery delivery = store.claim(topic, "g", wait).orElseThrow(NoSuchElementException::new);
         assertEquals(published, delivery.id());
         assertEquals(message, delivery.message());
         assertTrue(store.ack(delivery));
@@ -90,10 +93,12 @@ public final class TransactionContract {
         Duration soon = Duration.ofMillis(5);
         UUID retry = producer.prepare(message.businessKey("unique"), soon);
         Thread.sleep(20);
-        MessageTransactions.Check old = peer.transactions().claimCheck(topic, soon).orElseThrow();
+        MessageTransactions.Check old = peer.transactions().claimCheck(topic, soon)
+                .orElseThrow(NoSuchElementException::new);
         Thread.sleep(20);
-        assertTrue(store.transactions().claimCheck(topic, wait, 1).isEmpty());
-        MessageTransactions.Check next = store.transactions().claimCheck(topic, wait).orElseThrow();
+        assertFalse(store.transactions().claimCheck(topic, wait, 1).isPresent());
+        MessageTransactions.Check next = store.transactions().claimCheck(topic, wait)
+                .orElseThrow(NoSuchElementException::new);
         assertEquals(2, next.attempt());
         assertEquals(MessageTransactions.State.PREPARED, peer.transactions().resolve(
                 retry, MessageTransactions.State.ROLLED_BACK, old).state());
@@ -108,8 +113,8 @@ public final class TransactionContract {
         assertEquals(MessageTransactions.State.PREPARED, producer.transactionStatus(late).state());
         peer.subscribe(delayed.topic(), "g");
         UUID delivered = producer.commit(late);
-        assertTrue(peer.claim(delayed.topic(), "g", wait).isEmpty());
-        assertEquals(List.of(delivered), peer.admin().messages(delayed.topic(), 0, 5)
-                .stream().map(entry -> entry.id()).toList());
+        assertFalse(peer.claim(delayed.topic(), "g", wait).isPresent());
+        assertEquals(Collections.singletonList(delivered), peer.admin().messages(delayed.topic(), 0, 5)
+                .stream().map(entry -> entry.id()).collect(Collectors.toList()));
     }
 }

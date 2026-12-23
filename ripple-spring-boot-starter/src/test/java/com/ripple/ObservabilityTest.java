@@ -4,8 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.ripple.api.GroupType;
 
-import io.micrometer.prometheusmetrics.PrometheusConfig;
-import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import io.micrometer.prometheus.PrometheusConfig;
+import io.micrometer.prometheus.PrometheusMeterRegistry;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
@@ -16,10 +16,12 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
+import java.util.Arrays;
+import java.util.NoSuchElementException;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 class ObservabilityTest {
     private ApplicationContextRunner context(Path dir) {
@@ -48,7 +50,7 @@ class ObservabilityTest {
             UUID id = broker.send(new Message("orders", "private-body").header("traceId", "secret-id"));
             broker.send(new Message("orders", "later").at(Instant.now().plusSeconds(600)));
             Awaitility.await().untilAsserted(() -> {
-                for (String state : List.of("dead", "pending")) {
+                for (String state : Arrays.asList("dead", "pending")) {
                     assertEquals(1.0, registry.get("ripple.backlog")
                             .tags("topic", "orders", "group", "billing", "state", state).gauge().value());
                 }
@@ -79,11 +81,11 @@ class ObservabilityTest {
             PrometheusMeterRegistry registry = ctx.getBean(PrometheusMeterRegistry.class);
             RippleObserver observer = ctx.getBean("rippleMetrics", RippleObserver.class);
             String instance = RippleAdmin.broadcast("broadcast", "private-node-a");
-            for (String group : List.of("broadcast", instance)) {
+            for (String group : Arrays.asList("broadcast", instance)) {
                 observer.onEvent(new RippleObserver.Event("ACK", "orders", group,
                         UUID.randomUUID(), "private-trace", 1, 100, null));
             }
-            for (String mode : List.of("cluster", "broadcast")) {
+            for (String mode : Arrays.asList("cluster", "broadcast")) {
                 assertEquals(1.0, registry.get("ripple.events").tags("group", "broadcast",
                         "action", "ACK", "mode", mode).counter().count());
                 assertEquals(1, registry.get("ripple.delivery").tags("group", "broadcast",
@@ -143,19 +145,19 @@ class ObservabilityTest {
         try {
             RippleWorker worker = new RippleWorker(store, "input", "g", Duration.ofSeconds(10),
                     Duration.ZERO, delivery -> {
-                        assertEquals(root.toString(), RippleTrace.currentId().orElseThrow());
+                        assertEquals(root.toString(), RippleTrace.currentId().orElseThrow(NoSuchElementException::new));
                         Message child = new Message("output", "child");
                         template.send(child);
                         template.sendAsync(child, executor).join();
-                        template.sendBatchAsync(List.of(child, child.header("traceId", "override")), executor).join();
+                        template.sendBatchAsync(Arrays.asList(child, child.header("traceId", "override")), executor).join();
                         template.commit(template.prepare(child, Duration.ofMinutes(1)));
                         throw new IllegalStateException("trigger cleanup");
                     }, 0, null);
             assertTrue(worker.poll());
-            assertTrue(RippleTrace.currentId().isEmpty());
-            assertEquals(List.of(root.toString(), root.toString(), root.toString(), "override", root.toString()),
+            assertFalse(RippleTrace.currentId().isPresent());
+            assertEquals(Arrays.asList(root.toString(), root.toString(), root.toString(), "override", root.toString()),
                     store.admin().messages("output", 0, 10).stream()
-                            .map(entry -> entry.message().headers().get("traceId")).toList());
+                            .map(entry -> entry.message().headers().get("traceId")).collect(Collectors.toList()));
         } finally {
             executor.shutdownNow();
         }

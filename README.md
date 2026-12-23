@@ -1,11 +1,11 @@
 # RippleMQ
 
 > **One event. Endless ripples.**
-> A lightweight, brokerless, database-backed message queue and transactional event bus for Java 17 & Spring Boot 3.5 — powered by your existing database. **No standalone broker, NameServer, Redis, or Quartz required.**
+> A lightweight, brokerless, database-backed message queue and transactional event bus for Java 8 & Spring Boot 2.7 (branch `release-0.2-jdk8`; for Java 17 & Spring Boot 3.5, see `master`) — powered by your existing database. **No standalone broker, NameServer, Redis, or Quartz required.**
 
 [![CI](https://github.com/MokongZ/ripple/actions/workflows/ci.yml/badge.svg)](https://github.com/MokongZ/ripple/actions/workflows/ci.yml)
-[![Java](https://img.shields.io/badge/Java-17%2B-ED8B00?logo=openjdk&logoColor=white)](pom.xml)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F?logo=springboot&logoColor=white)](pom.xml)
+[![Java](https://img.shields.io/badge/Java-8%2B-ED8B00?logo=openjdk&logoColor=white)](pom.xml)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-2.7-6DB33F?logo=springboot&logoColor=white)](pom.xml)
 [![Storage](https://img.shields.io/badge/Storage-PostgreSQL%20%7C%20MySQL%20%7C%20SQLite-336791)](ARCHITECTURE.md)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
@@ -65,7 +65,7 @@ Apply [ripple.sql](ripple-storage-postgresql/src/main/resources/ripple.sql) once
         <dependency>
             <groupId>com.ripple</groupId>
             <artifactId>ripple-bom</artifactId>
-            <version>0.2.0</version>
+            <version>0.2.0-jdk8</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>

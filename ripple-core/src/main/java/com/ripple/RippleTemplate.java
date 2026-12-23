@@ -2,15 +2,28 @@ package com.ripple;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.stream.Collectors;
 
-public record RippleTemplate(DefaultBroker broker) {
+public final class RippleTemplate {
+    private final DefaultBroker broker;
+
+    public RippleTemplate(DefaultBroker broker) {
+        this.broker = broker;
+    }
+
     public RippleTemplate(StorageEngine storage) {
         this(new DefaultBroker(storage));
+    }
+
+    public DefaultBroker broker() {
+        return broker;
     }
 
     public StorageEngine storage() {
@@ -25,7 +38,8 @@ public record RippleTemplate(DefaultBroker broker) {
         broker.checkRead();
         broker.validateWrite(message);
         if (storage().inTransaction() || timeout.toMillis() < 1 || message.businessKey() != null) {
-            throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT,
+            throw new RippleArgumentException(
+                    RippleFailure.Code.INVALID_ARGUMENT,
                     "Request requires a positive timeout, no business key and no outer transaction");
         }
         UUID id = UUID.randomUUID();
@@ -73,14 +87,16 @@ public record RippleTemplate(DefaultBroker broker) {
     public UUID prepare(Message message, Duration checkAfter) {
         broker.validateWrite(message);
         Message snapshot = RippleTrace.inherit(message);
-        return broker.flow().write(broker.flow().admit(List.of(snapshot)),
+        return broker.flow().write(
+                broker.flow().admit(Collections.singletonList(snapshot)),
                 () -> storage().transactions().prepare(snapshot, checkAfter));
     }
 
     public UUID commit(UUID transactionId) {
         broker.checkWrite();
-        return storage().transactions().resolve(transactionId,
-                MessageTransactions.State.COMMITTED, null).messageId();
+        return storage().transactions()
+                .resolve(transactionId, MessageTransactions.State.COMMITTED, null)
+                .messageId();
     }
 
     public void rollback(UUID transactionId) {
@@ -100,8 +116,9 @@ public record RippleTemplate(DefaultBroker broker) {
     public boolean checkTransaction(TransactionChecker checker, Duration retryAfter, int maxChecks) {
         broker.checkWrite();
         MessageTransactions transactions = storage().transactions();
-        Optional<MessageTransactions.Check> next = transactions.claimCheck(checker.topic(), retryAfter, maxChecks);
-        if (next.isEmpty()) {
+        Optional<MessageTransactions.Check> next =
+                transactions.claimCheck(checker.topic(), retryAfter, maxChecks);
+        if (!next.isPresent()) {
             return false;
         }
         MessageTransactions.Check check = next.get();
@@ -112,8 +129,10 @@ public record RippleTemplate(DefaultBroker broker) {
             if (decision != TransactionChecker.Decision.UNKNOWN) {
                 broker.checkWrite();
                 MessageTransactions.State expected = decision == TransactionChecker.Decision.COMMIT
-                        ? MessageTransactions.State.COMMITTED : MessageTransactions.State.ROLLED_BACK;
-                MessageTransactions.Status status = transactions.resolve(check.transactionId(), expected, check);
+                        ? MessageTransactions.State.COMMITTED
+                        : MessageTransactions.State.ROLLED_BACK;
+                MessageTransactions.Status status =
+                        transactions.resolve(check.transactionId(), expected, check);
                 if (status.checks() != check.attempt() || status.state() != expected) {
                     outcome = "STALE";
                 }
@@ -140,7 +159,9 @@ public record RippleTemplate(DefaultBroker broker) {
     }
 
     public CompletableFuture<List<UUID>> sendBatchAsync(List<Message> messages, Executor executor) {
-        List<Message> snapshot = messages.stream().map(RippleTrace::inherit).toList();
+        List<Message> snapshot = messages.stream()
+                .map(RippleTrace::inherit)
+                .collect(Collectors.toList());
         return broker.flow().submit(executor, snapshot.size(), () -> sendBatch(snapshot));
     }
 
@@ -171,5 +192,27 @@ public record RippleTemplate(DefaultBroker broker) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative delay");
         }
         return send(new Message(topic, body).at(Instant.now().plus(delay)));
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof RippleTemplate)) {
+            return false;
+        }
+        RippleTemplate that = (RippleTemplate) o;
+        return Objects.equals(broker, that.broker);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(broker);
+    }
+
+    @Override
+    public String toString() {
+        return "RippleTemplate[broker=" + broker + "]";
     }
 }

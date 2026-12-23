@@ -3,6 +3,8 @@ package com.ripple;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Savepoint;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
@@ -14,8 +16,11 @@ final class JdbcScope {
 
     JdbcScope() {
         try {
-            contexts = ServiceLoader.load(JdbcTransactionContext.class).stream()
-                    .map(ServiceLoader.Provider::get).toList();
+            List<JdbcTransactionContext> loaded = new ArrayList<>();
+            for (JdbcTransactionContext context : ServiceLoader.load(JdbcTransactionContext.class)) {
+                loaded.add(context);
+            }
+            contexts = Collections.unmodifiableList(loaded);
         } catch (ServiceConfigurationError | LinkageError failure) {
             throw new RippleException(RippleFailure.Code.PLUGIN,
                     "Transaction context discovery failed", failure);

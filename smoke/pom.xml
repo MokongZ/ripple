@@ -3,21 +3,21 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.5.7</version>
+        <version>2.7.10</version>
         <relativePath/>
     </parent>
     <groupId>demo</groupId>
     <artifactId>ripple-postgres-smoke</artifactId>
     <version>1.0</version>
     <properties>
-        <java.version>17</java.version>
+        <java.version>1.8</java.version>
     </properties>
     <dependencyManagement>
         <dependencies>
             <dependency>
                 <groupId>com.ripple</groupId>
                 <artifactId>ripple-bom</artifactId>
-                <version>0.2.0</version>
+                <version>0.2.0-jdk8</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -37,4 +37,15 @@
             </plugin>
         </plugins>
     </build>
+    <profiles>
+        <profile>
+            <id>jdk9-plus-release-8</id>
+            <activation>
+                <jdk>[9,)</jdk>
+            </activation>
+            <properties>
+                <maven.compiler.release>8</maven.compiler.release>
+            </properties>
+        </profile>
+    </profiles>
 </project>

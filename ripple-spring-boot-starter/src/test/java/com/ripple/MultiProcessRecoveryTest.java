@@ -14,16 +14,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -69,7 +74,7 @@ class MultiProcessRecoveryTest {
             }
             for (Process process : processes) {
                 assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Worker JVM timed out");
-                String output = new String(process.getInputStream().readAllBytes());
+                String output = readAll(process.getInputStream());
                 assertEquals(0, process.exitValue(), "Worker JVM failed: " + output);
             }
 
@@ -114,7 +119,7 @@ class MultiProcessRecoveryTest {
         Path logFile = dir.resolve("pg.log");
         Path passFile = dir.resolve("pass");
         String password = "restart-test-pass";
-        Files.writeString(passFile, password + "\n");
+        Files.write(passFile, (password + "\n").getBytes(StandardCharsets.UTF_8));
 
         runCommand(pgBin + "/initdb", "-D", dbDir.toString(), "-U", "ripple",
                 "--pwfile=" + passFile, "--auth-host=scram-sha-256", "--auth-local=trust");
@@ -129,10 +134,11 @@ class MultiProcessRecoveryTest {
             psql.redirectErrorStream(true);
             Process initSchema = psql.start();
             assertTrue(initSchema.waitFor(30, TimeUnit.SECONDS));
-            assertEquals(0, initSchema.exitValue(), new String(initSchema.getInputStream().readAllBytes()));
+            assertEquals(0, initSchema.exitValue(), readAll(initSchema.getInputStream()));
 
             String url = "jdbc:postgresql://127.0.0.1:" + port + "/postgres";
-            FlowPolicy flow = new FlowPolicy(0, 0, 0, 0, 0, 2, 300, Map.of(), Map.of(), Map.of());
+            FlowPolicy flow = new FlowPolicy(0, 0, 0, 0, 0, 2, 300,
+                    Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap());
             BrokerTiming timing = new BrokerTiming(
                     Duration.ofSeconds(3), Duration.ofSeconds(10), Duration.ofSeconds(60), Duration.ofSeconds(5));
             try (HikariDataSource ds = openPool(url, "ripple", password, 6)) {
@@ -217,7 +223,7 @@ class MultiProcessRecoveryTest {
 
     private static Process spawnWorker(String url, String password, String topic, String group, String workerId)
             throws IOException {
-        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String javaBin = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
         String classpath = System.getProperty("java.class.path");
         ProcessBuilder pb = new ProcessBuilder(
                 javaBin, "-cp", classpath, WorkerMain.class.getName(),
@@ -227,14 +233,14 @@ class MultiProcessRecoveryTest {
     }
 
     private static String findPgBin() {
-        Path macDefault = Path.of("/Library/PostgreSQL/17/bin");
+        Path macDefault = Paths.get("/Library/PostgreSQL/17/bin");
         if (Files.isExecutable(macDefault.resolve("initdb")) && Files.isExecutable(macDefault.resolve("pg_ctl"))) {
             return macDefault.toString();
         }
         String path = System.getenv("PATH");
         if (path != null) {
             for (String entry : path.split(":")) {
-                Path candidate = Path.of(entry);
+                Path candidate = Paths.get(entry);
                 if (Files.isExecutable(candidate.resolve("initdb"))
                         && Files.isExecutable(candidate.resolve("pg_ctl"))) {
                     return candidate.toString();
@@ -245,7 +251,7 @@ class MultiProcessRecoveryTest {
     }
 
     private static Path locateRippleSql() {
-        Path current = Path.of("").toAbsolutePath();
+        Path current = Paths.get("").toAbsolutePath();
         while (current != null && !Files.isDirectory(current.resolve("ripple-storage-postgresql"))) {
             current = current.getParent();
         }
@@ -265,9 +271,21 @@ class MultiProcessRecoveryTest {
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);
         Process process = pb.start();
-        String output = new String(process.getInputStream().readAllBytes());
+        String output = readAll(process.getInputStream());
         assertTrue(process.waitFor(30, TimeUnit.SECONDS), "Command timed out: " + String.join(" ", command));
         assertEquals(0, process.exitValue(), "Command failed: " + String.join(" ", command) + "\n" + output);
+    }
+
+    private static String readAll(InputStream input) throws IOException {
+        try (InputStream in = input) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 
     public static final class WorkerMain {

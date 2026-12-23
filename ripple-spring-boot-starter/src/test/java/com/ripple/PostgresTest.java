@@ -79,14 +79,15 @@ class PostgresTest {
                     StorageEngine store = template.storage();
                     store.subscribe("producer-tx", "g");
                     TransactionTemplate tx = new TransactionTemplate(ctx.getBean(PlatformTransactionManager.class));
-                    Message message = new Message("producer-tx", "payload".repeat(500)).businessKey("order");
+                    Message message = new Message("producer-tx",
+                            String.join("", Collections.nCopies(500, "payload"))).businessKey("order");
                     tx.executeWithoutResult(status -> {
                         template.send(message);
                         status.setRollbackOnly();
                     });
                     assertEquals(0, store.pending("producer-tx", "g", false));
                     UUID id = template.send(message);
-                    assertEquals(message, store.admin().find(id).orElseThrow().message());
+                    assertEquals(message, store.admin().find(id).orElseThrow(NoSuchElementException::new).message());
                 });
     }
 
@@ -98,12 +99,12 @@ class PostgresTest {
             store.subscribe("locked", "a");
             store.subscribe("locked", "b");
             UUID id = store.append(new Message("locked", "payload"));
-            assertTrue(store.deadLetter(store.claim("locked", "a", lease).orElseThrow()));
+            assertTrue(store.deadLetter(store.claim("locked", "a", lease).orElseThrow(NoSuchElementException::new)));
             tx.executeWithoutResult(status -> {
                 assertTrue(store.redrive(id, "a"));
                 CompletableFuture<Boolean> other = CompletableFuture.supplyAsync(() ->
                         store.claim("locked", "b", lease).isPresent());
-                assertTrue(other.orTimeout(3, TimeUnit.SECONDS).join());
+                assertTrue(assertDoesNotThrow(() -> other.get(3, TimeUnit.SECONDS)));
             });
         });
     }
@@ -118,7 +119,7 @@ class PostgresTest {
             CompletableFuture<Boolean> deleted = new CompletableFuture<>();
             UUID id = tx.execute(status -> {
                 UUID pending = store.transactions().prepare(new Message(topic, "held"), lease);
-                deleted.completeAsync(() -> store.admin().deleteTopic(topic));
+                CompletableFuture.runAsync(() -> deleted.complete(store.admin().deleteTopic(topic)));
                 assertThrows(TimeoutException.class, () -> deleted.get(200, TimeUnit.MILLISECONDS));
                 return pending;
             });
@@ -136,9 +137,9 @@ class PostgresTest {
             Duration timeout = Duration.ofSeconds(30);
             store.subscribe(topic, "g");
             UUID id = store.append(new Message(topic, "payload"));
-            StorageEngine.Delivery first = store.claim(topic, "g", timeout).orElseThrow();
+            StorageEngine.Delivery first = store.claim(topic, "g", timeout).orElseThrow(NoSuchElementException::new);
             assertEquals(id, first.id());
-            assertTrue(store.claim(topic, "g", timeout).isEmpty());
+            assertFalse(store.claim(topic, "g", timeout).isPresent());
             Thread.sleep(20);
             Instant cutoff = Instant.now();
             TransactionTemplate tx = new TransactionTemplate(
@@ -151,7 +152,7 @@ class PostgresTest {
             store.purge(cutoff);
             assertTrue(store.admin().messages(topic, 0, 10).isEmpty());
             store.append(new Message(topic, "duplicate"));
-            StorageEngine.Delivery duplicate = store.claim(topic, "g", timeout).orElseThrow();
+            StorageEngine.Delivery duplicate = store.claim(topic, "g", timeout).orElseThrow(NoSuchElementException::new);
             tx.executeWithoutResult(status -> {
                 assertFalse(store.beginConsumption(duplicate, "retained"));
                 status.setRollbackOnly();
@@ -173,16 +174,16 @@ class PostgresTest {
             UUID first = s.append(new Message("a", "1").ordered("x"));
             s.append(new Message("a", "2").ordered("x"));
             UUID other = s.append(new Message("a", "3").ordered("y"));
-            StorageEngine.Delivery d = s.claim("a", "g", lease).orElseThrow();
+            StorageEngine.Delivery d = s.claim("a", "g", lease).orElseThrow(NoSuchElementException::new);
             assertEquals(first, d.id());
-            assertEquals(other, s.claim("a", "g", lease).orElseThrow().id());
-            assertTrue(s.claim("a", "g", lease).isEmpty());
+            assertEquals(other, s.claim("a", "g", lease).orElseThrow(NoSuchElementException::new).id());
+            assertFalse(s.claim("a", "g", lease).isPresent());
             assertTrue(s.retry(d, Duration.ZERO));
-            StorageEngine.Delivery again = s.claim("a", "g", lease).orElseThrow();
+            StorageEngine.Delivery again = s.claim("a", "g", lease).orElseThrow(NoSuchElementException::new);
             assertEquals(2, again.attempt());
             assertFalse(s.ack(d));
             assertTrue(s.ack(again));
-            assertEquals("2", s.claim("a", "g", lease).orElseThrow().message().payload());
+            assertEquals("2", s.claim("a", "g", lease).orElseThrow(NoSuchElementException::new).message().payload());
         });
     }
 
@@ -194,12 +195,12 @@ class PostgresTest {
             Instant due = Instant.now().plusMillis(500);
             s.append(new Message("b", "1").ordered("k").at(due));
             s.append(new Message("b", "2").ordered("k"));
-            assertTrue(s.claim("b", "g", lease).isEmpty());
+            assertFalse(s.claim("b", "g", lease).isPresent());
             Thread.sleep(550);
-            StorageEngine.Delivery d = s.claim("b", "g", Duration.ofMillis(50)).orElseThrow();
+            StorageEngine.Delivery d = s.claim("b", "g", Duration.ofMillis(50)).orElseThrow(NoSuchElementException::new);
             Thread.sleep(100);
             assertFalse(s.ack(d));
-            assertEquals(d.id(), s.claim("b", "g", lease).orElseThrow().id());
+            assertEquals(d.id(), s.claim("b", "g", lease).orElseThrow(NoSuchElementException::new).id());
         });
     }
 
@@ -228,7 +229,7 @@ class PostgresTest {
                     }
                 }
                 assertEquals(1, count);
-                assertEquals(id, s.claim("c", "two", lease).orElseThrow().id());
+                assertEquals(id, s.claim("c", "two", lease).orElseThrow(NoSuchElementException::new).id());
             } finally {
                 pool.shutdownNow();
             }
@@ -237,11 +238,9 @@ class PostgresTest {
 
     @Test
     void springOutbox() {
-        runner.withBean("applicationEventMulticaster", SimpleApplicationEventMulticaster.class, () -> {
-            SimpleApplicationEventMulticaster events = new SimpleApplicationEventMulticaster();
-            events.setTaskExecutor(new ConcurrentLinkedQueue<Runnable>()::add);
-            return events;
-        }).run(c -> {
+        // Spring Framework 5.3 (Spring Boot 2.7) lacks ApplicationListener.supportsAsyncExecution();
+        // with a custom async multicaster, callers should invoke RippleTemplate.send(...) directly.
+        runner.run(c -> {
             StorageEngine s = c.getBean(StorageEngine.class);
             s.subscribe("d", "g");
             TransactionTemplate tx =
@@ -252,9 +251,9 @@ class PostgresTest {
                 c.publishEvent(event);
                 status.setRollbackOnly();
             });
-            assertTrue(s.claim("d", "g", lease).isEmpty());
+            assertFalse(s.claim("d", "g", lease).isPresent());
             tx.executeWithoutResult(status -> c.publishEvent(event));
-            assertEquals("hello", s.claim("d", "g", lease).orElseThrow().message().payload());
+            assertEquals("hello", s.claim("d", "g", lease).orElseThrow(NoSuchElementException::new).message().payload());
         });
     }
 
@@ -307,7 +306,7 @@ class PostgresTest {
                     c.publishEvent(new RippleEventBridge.Outbox(event));
                     assertTrue(bean.entered.await(3, TimeUnit.SECONDS));
                     Thread.sleep(900);
-                    assertTrue(s.claim("json", "json", lease).isEmpty());
+                    assertFalse(s.claim("json", "json", lease).isPresent());
                     assertEquals(42, bean.calls.poll(3, TimeUnit.SECONDS));
                     Awaitility.await()
                             .atMost(3, TimeUnit.SECONDS)
@@ -362,7 +361,7 @@ class PostgresTest {
             assertEquals(0, db.queryForObject("SELECT count(*) FROM crash_effect", Integer.class));
             Optional<StorageEngine.Delivery> claim = Awaitility.await().until(
                     () -> s.claim("crash", "g", lease), Optional::isPresent);
-            StorageEngine.Delivery d = claim.orElseThrow();
+            StorageEngine.Delivery d = claim.orElseThrow(NoSuchElementException::new);
             assertEquals(id, d.id());
             assertEquals(2, d.attempt());
             TransactionTemplate tx = new TransactionTemplate(c.getBean(PlatformTransactionManager.class));
@@ -371,7 +370,7 @@ class PostgresTest {
                 db.update("INSERT INTO crash_effect VALUES (?)", d.id());
                 assertTrue(s.ack(d));
             });
-            assertEquals(List.of(id), db.queryForList("SELECT id FROM crash_effect", UUID.class));
+            assertEquals(Arrays.asList(id), db.queryForList("SELECT id FROM crash_effect", UUID.class));
             assertEquals(0, s.pending("crash", "g", false));
         });
     }
@@ -387,7 +386,7 @@ class PostgresTest {
             s.subscribe("atomic", "g");
             TransactionTemplate tx =
                     new TransactionTemplate(c.getBean(PlatformTransactionManager.class));
-            for (boolean rollback : List.of(true, false)) {
+            for (boolean rollback : Arrays.asList(true, false)) {
                 tx.executeWithoutResult(status -> {
                     jdbc.update("INSERT INTO business_test VALUES(1)");
                     c.publishEvent(new RippleEventBridge.Outbox(new Message("atomic", "ok")));
@@ -419,7 +418,7 @@ class PostgresTest {
                                     store.append(new Message("broadcast", "ignore"));
                                     store.append(
                                             new Message("broadcast", "ok").header("tag", "good"));
-                                    for (AssertableApplicationContext ctx : List.of(a, b)) {
+                                    for (AssertableApplicationContext ctx : Arrays.asList(a, b)) {
                                         assertEquals(
                                                 "ok",
                                                 ctx.getBean(Broadcast.class)
@@ -454,7 +453,7 @@ class PostgresTest {
                     .run(cleaner -> {
                         Awaitility.await()
                                 .atMost(5, TimeUnit.SECONDS)
-                                .until(() -> s.admin().find(done).isEmpty());
+                                .until(() -> !s.admin().find(done).isPresent());
                         assertTrue(s.admin().trace(done).isEmpty());
                         assertTrue(s.admin().find(waiting).isPresent());
                     });
@@ -482,7 +481,7 @@ class PostgresTest {
                                     ctx.getBean(DataSource.class));
                     List<UUID> ids =
                             template.sendBatch(
-                                    List.of(
+                                    Arrays.asList(
                                             new Message("retry-level", "normal"),
                                             new Message("retry-level", "ordered").ordered("x")));
                     for (int i = 0; i < ids.size(); i++) {
@@ -504,7 +503,27 @@ class PostgresTest {
                 });
     }
 
-    record Payload(int value) {
+    public static final class Payload {
+        private int value;
+
+        public Payload() {
+        }
+
+        public Payload(int value) {
+            this.value = value;
+        }
+
+        public int value() {
+            return value;
+        }
+
+        public int getValue() {
+            return value;
+        }
+
+        public void setValue(int value) {
+            this.value = value;
+        }
     }
 
     static class Subscriber {
@@ -549,7 +568,7 @@ class PostgresTest {
             TransactionTemplate tx =
                     new TransactionTemplate(c.getBean(PlatformTransactionManager.class));
             List<Message> batch =
-                    List.of(new Message("tx-batch", "a"), new Message("tx-batch", "b"));
+                    Arrays.asList(new Message("tx-batch", "a"), new Message("tx-batch", "b"));
             tx.executeWithoutResult(status -> {
                 template.sendBatch(batch);
                 assertEquals(2, store.pending("tx-batch", "g", false));
@@ -582,9 +601,9 @@ class PostgresTest {
             store.append(new Message(topic, "{\"orderId\":1,\"fail\":true}"));
             Awaitility.await().until(() -> store.pending(topic, "orders", true) == 1);
             Message success = new Message(topic, "{\"orderId\":1}");
-            store.appendBatch(List.of(success, success, success));
+            store.appendBatch(Arrays.asList(success, success, success));
             Awaitility.await().until(() -> store.pending(topic, "orders", false) == 0);
-            assertEquals(List.of(success.payload()), ctx.getBean(DedupConsumer.class).received);
+            assertEquals(Arrays.asList(success.payload()), ctx.getBean(DedupConsumer.class).received);
             assertEquals(1, store.pending(topic, "orders", true));
         });
     }
@@ -615,7 +634,7 @@ class PostgresTest {
             Awaitility.await().until(() -> store.pending("ack-retry", "tx", false) == 0);
             assertEquals(0, store.pending("ack-retry", "tx", true));
             JdbcTemplate db = ctx.getBean(AckRetryConsumer.class).db;
-            assertEquals(List.of(2), db.queryForList(
+            assertEquals(Arrays.asList(2), db.queryForList(
                     "SELECT attempt FROM ack_retry_effect WHERE id=?", Integer.class, id));
         });
     }
@@ -654,11 +673,14 @@ class PostgresTest {
                     }
 
                     public Decision check(MessageTransactions.Check check) {
-                        return switch (check.attempt()) {
-                            case 1 -> throw new IllegalStateException("Temporary outage");
-                            case 2 -> Decision.UNKNOWN;
-                            default -> Decision.COMMIT;
-                        };
+                        switch (check.attempt()) {
+                            case 1:
+                                throw new IllegalStateException("Temporary outage");
+                            case 2:
+                                return Decision.UNKNOWN;
+                            default:
+                                return Decision.COMMIT;
+                        }
                     }
                 }).run(ctx -> {
                     RippleTemplate template = ctx.getBean(RippleTemplate.class);
@@ -696,9 +718,9 @@ class PostgresTest {
                     store.append(new Message("tx-consume", "success"));
                     Awaitility.await()
                             .until(() -> store.pending("tx-consume", "tx", false) == 0);
-                    assertEquals(List.of(stale), store.deadLetters("tx-consume", "tx", 10));
+                    assertEquals(Arrays.asList(stale), store.deadLetters("tx-consume", "tx", 10));
                     assertEquals(
-                            List.of("success"),
+                            Arrays.asList("success"),
                             c.getBean(TxConsumer.class)
                                     .db
                                     .queryForList("SELECT id FROM consumed_test", String.class));
@@ -735,7 +757,7 @@ class PostgresTest {
                     store.append(new Message("seq", "duplicate").sequenced("a", 1));
                     Awaitility.await()
                             .until(() -> store.pending("seq", "seq", false) == 0);
-                    assertEquals(List.of("one", "two"), received);
+                    assertEquals(Arrays.asList("one", "two"), received);
                     assertEquals(0, store.pending("seq", "seq", true));
                 });
     }

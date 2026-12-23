@@ -35,11 +35,11 @@ final class ListenerInvoker {
             }
             method.invoke(bean, argument);
         } catch (InvocationTargetException e) {
-            if (e.getCause() instanceof RuntimeException cause) {
-                throw cause;
+            if (e.getCause() instanceof RuntimeException) {
+                throw (RuntimeException) e.getCause();
             }
-            throw new RippleException(RippleFailure.Code.DELIVERY,
-                    "Listener failed " + target, e.getCause());
+            throw new RippleException(
+                    RippleFailure.Code.DELIVERY, "Listener failed " + target, e.getCause());
         } catch (Exception e) {
             throw new RippleException(RippleFailure.Code.DELIVERY, "Listener failed " + target, e);
         }

@@ -88,7 +88,7 @@ public final class ConsumerClientImpl implements ConsumerClient {
                         .consumerTimes(delivery.attempt())
                         .receiveLater(true)
                         .build();
-        ConsumerResult result = bizListener.consumer(List.of(msg));
+        ConsumerResult result = bizListener.consumer(Collections.singletonList(msg));
         if (result == null || result.isReceiveLater()) {
             throw new RippleException(RippleFailure.Code.DELIVERY, "Listener requested redelivery");
         }

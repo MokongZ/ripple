@@ -17,6 +17,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.NoSuchElementException;
 import java.util.UUID;
 import java.util.concurrent.*;
 
@@ -45,9 +46,9 @@ class MysqlTest {
             Duration timeout = Duration.ofSeconds(30);
             store.subscribe(topic, "g");
             UUID id = store.append(new Message(topic, "payload"));
-            StorageEngine.Delivery first = store.claim(topic, "g", timeout).orElseThrow();
+            StorageEngine.Delivery first = store.claim(topic, "g", timeout).orElseThrow(NoSuchElementException::new);
             assertEquals(id, first.id());
-            assertTrue(store.claim(topic, "g", timeout).isEmpty());
+            assertFalse(store.claim(topic, "g", timeout).isPresent());
             Thread.sleep(20);
             Instant cutoff = Instant.now();
             TransactionTemplate tx = new TransactionTemplate(
@@ -60,7 +61,7 @@ class MysqlTest {
             store.purge(cutoff);
             assertTrue(store.admin().messages(topic, 0, 10).isEmpty());
             store.append(new Message(topic, "duplicate"));
-            StorageEngine.Delivery duplicate = store.claim(topic, "g", timeout).orElseThrow();
+            StorageEngine.Delivery duplicate = store.claim(topic, "g", timeout).orElseThrow(NoSuchElementException::new);
             tx.executeWithoutResult(status -> {
                 assertFalse(store.beginConsumption(duplicate, "retained"));
                 status.setRollbackOnly();
@@ -86,7 +87,7 @@ class MysqlTest {
                 Message message = new Message("lost-wake", "payload");
                 UUID id = store.append(message);
                 StorageEngine.Delivery delivery =
-                        store.claim("lost-wake", "g", Duration.ofSeconds(5)).orElseThrow();
+                        store.claim("lost-wake", "g", Duration.ofSeconds(5)).orElseThrow(NoSuchElementException::new);
                 assertEquals(id, delivery.id());
                 assertTrue(store.ack(delivery));
                 assertEquals(0, store.pending("lost-wake", "g", false));
@@ -133,7 +134,7 @@ class MysqlTest {
                     assertEquals(0, store.pending("tx", "g", false));
                     store.append(new Message("tx", "commit"));
                     StorageEngine.Delivery delivery =
-                            store.claim("tx", "g", Duration.ofSeconds(10)).orElseThrow();
+                            store.claim("tx", "g", Duration.ofSeconds(10)).orElseThrow(NoSuchElementException::new);
                     tx.executeWithoutResult(status -> {
                         assertTrue(store.beginConsumption(delivery, "order"));
                         assertTrue(store.advanceSequence(delivery, "k", 1));

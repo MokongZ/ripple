@@ -24,12 +24,10 @@ final class MysqlRedrive {
             }
         }
         MysqlStorage.lockTopic(c, topic);
-        try (PreparedStatement s = c.prepareStatement("""
-                SELECT 1 FROM ripple_queue a JOIN ripple_queue busy
-                    ON busy.topic=a.topic AND busy.grp=a.grp AND busy.ordering=a.ordering
-                WHERE a.id=? AND a.grp=? AND busy.lease IS NOT NULL AND busy.available>?
-                LIMIT 1 FOR UPDATE
-                """)) {
+        try (PreparedStatement s = c.prepareStatement("SELECT 1 FROM ripple_queue a JOIN ripple_queue busy\n"
++ "    ON busy.topic=a.topic AND busy.grp=a.grp AND busy.ordering=a.ordering\n"
++ "WHERE a.id=? AND a.grp=? AND busy.lease IS NOT NULL AND busy.available>?\n"
++ "LIMIT 1 FOR UPDATE\n")) {
             s.setString(1, id.toString());
             s.setString(2, group);
             s.setLong(3, System.currentTimeMillis());

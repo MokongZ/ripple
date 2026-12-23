@@ -44,7 +44,44 @@ class ReliabilityTest {
         }
     }
 
-    record OrderItem(int quantity) {
+    public static final class OrderItem {
+        private int quantity;
+
+        public OrderItem() {
+        }
+
+        public OrderItem(int quantity) {
+            this.quantity = quantity;
+        }
+
+        public int quantity() {
+            return quantity;
+        }
+
+        public int getQuantity() {
+            return quantity;
+        }
+
+        public void setQuantity(int quantity) {
+            this.quantity = quantity;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof OrderItem)) {
+                return false;
+            }
+            OrderItem item = (OrderItem) other;
+            return quantity == item.quantity;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(quantity);
+        }
     }
 
     static class BatchConsumer {
@@ -68,7 +105,7 @@ class ReliabilityTest {
                     template.send(new Message("batch-json", "invalid").ordered("k"));
                     template.send(new Message("batch-json", "[{\"quantity\":3}]")
                             .ordered("k").header("tag", "accepted"));
-                    assertEquals(List.of(new OrderItem(3)),
+                    assertEquals(Collections.singletonList(new OrderItem(3)),
                             ctx.getBean(BatchConsumer.class).received.get(5, TimeUnit.SECONDS));
                     StorageEngine store = ctx.getBean(StorageEngine.class);
                     Awaitility.await().until(() -> store.pending("batch-json", "g", false) == 0);
@@ -183,7 +220,7 @@ class ReliabilityTest {
                 storage.admin().trace(id).stream().anyMatch(e -> e.action().equals("ACK_ERROR")));
         Thread.sleep(200);
         StorageEngine.Delivery delivery =
-                storage.claim("fault", "g", Duration.ofSeconds(1)).orElseThrow();
+                storage.claim("fault", "g", Duration.ofSeconds(1)).orElseThrow(NoSuchElementException::new);
         assertEquals(id, delivery.id());
         assertEquals(2, delivery.attempt());
         assertTrue(storage.ack(delivery));
@@ -220,24 +257,24 @@ class ReliabilityTest {
     void restartIsolatesSubscriptionHandles(@TempDir Path dir) throws Exception {
         FileStorage store = new FileStorage(dir.resolve("restart.db"));
         DefaultBroker broker = new DefaultBroker(store);
-        try (broker) {
-            DefaultBroker.Subscription old = broker.subscribe("restart", "g", GroupType.CLUSTER,
+        try (DefaultBroker resource = broker) {
+            DefaultBroker.Subscription old = resource.subscribe("restart", "g", GroupType.CLUSTER,
                     1, Duration.ofSeconds(5), Duration.ZERO, 0, delivery -> fail("Old worker"));
-            broker.stop();
-            broker.stop();
+            resource.stop();
+            resource.stop();
             assertFalse(old.isRunning());
-            assertTrue(broker.subscribedTopics().isEmpty());
-            assertTrue(broker.getSubGroups().isEmpty());
+            assertTrue(resource.subscribedTopics().isEmpty());
+            assertTrue(resource.getSubGroups().isEmpty());
             CountDownLatch received = new CountDownLatch(1);
-            DefaultBroker.Subscription current = broker.subscribe("restart", "g", GroupType.CLUSTER,
+            DefaultBroker.Subscription current = resource.subscribe("restart", "g", GroupType.CLUSTER,
                     1, Duration.ofSeconds(5), Duration.ZERO, 0, delivery -> received.countDown());
             old.close();
             assertTrue(current.isRunning());
-            assertEquals(Set.of("g"), broker.getSubGroups());
-            broker.send(new Message("restart", "after restart"));
+            assertEquals(Collections.singleton("g"), resource.getSubGroups());
+            resource.send(new Message("restart", "after restart"));
             assertTrue(received.await(5, TimeUnit.SECONDS));
             current.close();
-            assertTrue(broker.subscribedTopics().isEmpty());
+            assertTrue(resource.subscribedTopics().isEmpty());
         }
         assertThrows(IllegalStateException.class, broker::start);
     }

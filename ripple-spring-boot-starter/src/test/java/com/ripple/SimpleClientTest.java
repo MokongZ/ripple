@@ -38,7 +38,7 @@ class SimpleClientTest {
         });
         consumer.start();
         consumer.start();
-        assertEquals(Set.of("orders"), broker.getSubGroups());
+        assertEquals(Collections.singleton("orders"), broker.getSubGroups());
         SimpleProducer producer = client.create();
         Properties properties = new Properties();
         properties.setProperty("key", "value");
@@ -92,11 +92,11 @@ class SimpleClientTest {
     void bothApiDirections(@TempDir Path dir) throws Exception {
         FileStorage store = new FileStorage(dir.resolve("bridge.db"));
         DefaultBroker broker = new DefaultBroker(store, "node", 4096, false, 0);
-        try (broker) {
-            RippleClient client = new RippleClient(broker);
+        try (DefaultBroker resource = broker) {
+            RippleClient client = new RippleClient(resource);
             LinkedBlockingQueue<String> seen = new LinkedBlockingQueue<String>();
             DefaultBroker.Subscription subscription =
-                    broker.subscribe(
+                    resource.subscribe(
                             "bridge",
                             "native",
                             GroupType.CLUSTER,
@@ -115,9 +115,9 @@ class SimpleClientTest {
                 return ConsumerResult.success();
             });
             broadcast.start();
-            new RippleTemplate(broker).sendOrderly("bridge", "key", "native");
+            new RippleTemplate(resource).sendOrderly("bridge", "key", "native");
             assertEquals("native", seen.poll(3, TimeUnit.SECONDS));
-            assertTrue(new StreamAdminImpl(broker, true).isBroadcast("updates"));
+            assertTrue(new StreamAdminImpl(resource, true).isBroadcast("updates"));
         }
         assertThrows(
                 IllegalStateException.class, () -> broker.send(new Message("bridge", "closed")));

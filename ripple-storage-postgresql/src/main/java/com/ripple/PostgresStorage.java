@@ -7,9 +7,12 @@ import java.sql.*;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import javax.sql.DataSource;
 
 public final class PostgresStorage implements StorageEngine {
@@ -18,22 +21,20 @@ public final class PostgresStorage implements StorageEngine {
             "WITH config AS MATERIALIZED (SELECT set_config('ripple.sender',?,true),set_config('ripple.headers',?,true)) SELECT ripple.publish(?,?,?,?,?::timestamptz) FROM config";
     // An outstanding earlier delivery blocks its key even when leased or delayed.
     private static final String CLAIM =
-            """
-                    WITH head AS (
-                        SELECT d.id, m.body, m.ordering, m.deliver_at,m.headers,m.seq
-                        FROM ripple.delivery d JOIN ripple.message m USING(id)
-                        WHERE EXISTS(SELECT FROM ripple.catalog WHERE topic=m.topic AND policy IN ('FULL','READ')) AND m.topic=? AND d.grp=? AND NOT d.dead AND d.available <= statement_timestamp()
-                          AND NOT EXISTS (
-                              SELECT 1 FROM ripple.message p JOIN ripple.delivery x USING(id)
-                              WHERE p.topic=m.topic AND p.ordering=m.ordering AND p.seq<m.seq AND x.grp=d.grp AND NOT x.skipped
-                          )
-                        ORDER BY d.available,m.seq LIMIT ? FOR UPDATE OF d SKIP LOCKED
-                    )
-                    UPDATE ripple.delivery d SET lease=gen_random_uuid(), attempts=attempts+1,
-                        available=clock_timestamp()+? * interval '1 millisecond'
-                    FROM head h WHERE d.id=h.id AND d.grp=?
-                    RETURNING d.id,h.body,h.ordering,h.deliver_at,d.attempts,h.headers,h.seq,d.lease
-                    """;
+            "WITH head AS (\n"
++ "    SELECT d.id, m.body, m.ordering, m.deliver_at,m.headers,m.seq\n"
++ "    FROM ripple.delivery d JOIN ripple.message m USING(id)\n"
++ "    WHERE EXISTS(SELECT FROM ripple.catalog WHERE topic=m.topic AND policy IN ('FULL','READ')) AND m.topic=? AND d.grp=? AND NOT d.dead AND d.available <= statement_timestamp()\n"
++ "      AND NOT EXISTS (\n"
++ "          SELECT 1 FROM ripple.message p JOIN ripple.delivery x USING(id)\n"
++ "          WHERE p.topic=m.topic AND p.ordering=m.ordering AND p.seq<m.seq AND x.grp=d.grp AND NOT x.skipped\n"
++ "      )\n"
++ "    ORDER BY d.available,m.seq LIMIT ? FOR UPDATE OF d SKIP LOCKED\n"
++ ")\n"
++ "UPDATE ripple.delivery d SET lease=gen_random_uuid(), attempts=attempts+1,\n"
++ "    available=clock_timestamp()+? * interval '1 millisecond'\n"
++ "FROM head h WHERE d.id=h.id AND d.grp=?\n"
++ "RETURNING d.id,h.body,h.ordering,h.deliver_at,d.attempts,h.headers,h.seq,d.lease\n";
     private static final String ACTIVE =
             " WHERE id=? AND grp=? AND lease=? AND available>clock_timestamp()";
     private final DataSource source;
@@ -98,7 +99,7 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     private void register(String topic, String group, String contract) {
-        if (topic.isBlank() || group.isBlank()) {
+        if (topic == null || topic.trim().isEmpty() || group == null || group.trim().isEmpty()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
         admin().createTopic(topic);
@@ -120,14 +121,14 @@ public final class PostgresStorage implements StorageEngine {
             }
 
             UUID publish(Connection c, Message message) throws SQLException {
-                return appendBatch(c, List.of(message)).get(0);
+                return appendBatch(c, Collections.singletonList(message)).get(0);
             }
         };
     }
 
     public UUID append(Message m) {
         if (m.businessKey() != null) {
-            return appendBatch(List.of(m)).get(0);
+            return appendBatch(Collections.singletonList(m)).get(0);
         }
         UUID id = UUID.randomUUID();
         execute(PUBLISH, PreparedStatement::execute, values(id, m));
@@ -148,7 +149,7 @@ public final class PostgresStorage implements StorageEngine {
     }
 
     public List<UUID> appendBatch(List<Message> messages) {
-        List<Message> batch = List.copyOf(messages);
+        List<Message> batch = Collections.unmodifiableList(new ArrayList<>(messages));
         return transaction(c -> appendBatch(c, batch));
     }
 
@@ -188,7 +189,7 @@ public final class PostgresStorage implements StorageEngine {
                 s.executeBatch();
             }
         }
-        return List.copyOf(ids);
+        return Collections.unmodifiableList(ids);
     }
 
     public boolean cancel(UUID id, String group) {
@@ -225,7 +226,7 @@ public final class PostgresStorage implements StorageEngine {
                             return rows.next();
                         }
                     }, topic, group)) {
-                return List.of();
+                return Collections.emptyList();
             }
             return execute(c, CLAIM,
                     s -> {
@@ -239,7 +240,7 @@ public final class PostgresStorage implements StorageEngine {
                                         rows.getObject(8, UUID.class), message, rows.getInt(5), rows.getLong(7)));
                             }
                         }
-                        return List.copyOf(result);
+                        return Collections.unmodifiableList(result);
                     },
                     topic, group, limit, lease.toMillis(), group);
         });
@@ -260,10 +261,8 @@ public final class PostgresStorage implements StorageEngine {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative delay");
         }
         return execute(
-                """
-                        UPDATE ripple.delivery SET lease=NULL,
-                            available=clock_timestamp()+? * interval '1 millisecond'
-                        """
+                "UPDATE ripple.delivery SET lease=NULL,\n"
++ "    available=clock_timestamp()+? * interval '1 millisecond'\n"
                 + ACTIVE,
                 PreparedStatement::executeUpdate,
                 delay.toMillis(),
@@ -331,20 +330,19 @@ public final class PostgresStorage implements StorageEngine {
         int total = 0;
         while (true) {
             int removed = execute(
-                    """
-                    WITH candidate AS (
-                        SELECT m.id FROM ripple.message m WHERE m.created_at<?
-                        AND NOT EXISTS (SELECT 1 FROM ripple.delivery d WHERE d.id=m.id)
-                        LIMIT ? FOR UPDATE OF m SKIP LOCKED
-                    ), removed AS (
-                        DELETE FROM ripple.message m USING candidate c WHERE m.id=c.id RETURNING m.id
-                    ), expired AS (
-                        DELETE FROM ripple.consumer_dedup k WHERE k.recorded_at<?
-                        AND k.id IN (SELECT id FROM removed)
-                    ), traces AS (
-                        DELETE FROM ripple.events WHERE id IN (SELECT id::text FROM removed)
-                    ) SELECT count(*) FROM removed
-                            """,
+                    "WITH candidate AS (\n"
++ "    SELECT m.id FROM ripple.message m WHERE m.created_at<?\n"
++ "    AND NOT EXISTS (SELECT 1 FROM ripple.delivery d WHERE d.id=m.id)\n"
++ "    LIMIT ? FOR UPDATE OF m SKIP LOCKED\n"
++ "), removed AS (\n"
++ "    DELETE FROM ripple.message m USING candidate c WHERE m.id=c.id RETURNING m.id\n"
++ "), expired AS (\n"
++ "    DELETE FROM ripple.consumer_dedup k WHERE k.recorded_at<?\n"
++ "    AND k.id IN (SELECT id FROM removed)\n"
++ "), traces AS (\n"
++ "    DELETE FROM ripple.events WHERE id IN (SELECT id::text FROM removed)\n"
++ ") SELECT count(*) FROM removed\n"
++ "        ",
                     s -> {
                         try (ResultSet r = s.executeQuery()) {
                             r.next();
@@ -359,16 +357,14 @@ public final class PostgresStorage implements StorageEngine {
         }
         while (true) {
             int expiredDedup = execute(
-                    """
-                    WITH orphan AS (
-                        SELECT topic, scope_key, dedup_key FROM ripple.consumer_dedup k
-                        WHERE k.recorded_at<?
-                        AND NOT EXISTS (SELECT 1 FROM ripple.message m WHERE m.id=k.id)
-                        LIMIT ? FOR UPDATE OF k SKIP LOCKED
-                    )
-                    DELETE FROM ripple.consumer_dedup k USING orphan o
-                    WHERE k.topic=o.topic AND k.scope_key=o.scope_key AND k.dedup_key=o.dedup_key
-                    """,
+                    "WITH orphan AS (\n"
++ "    SELECT topic, scope_key, dedup_key FROM ripple.consumer_dedup k\n"
++ "    WHERE k.recorded_at<?\n"
++ "    AND NOT EXISTS (SELECT 1 FROM ripple.message m WHERE m.id=k.id)\n"
++ "    LIMIT ? FOR UPDATE OF k SKIP LOCKED\n"
++ ")\n"
++ "DELETE FROM ripple.consumer_dedup k USING orphan o\n"
++ "WHERE k.topic=o.topic AND k.scope_key=o.scope_key AND k.dedup_key=o.dedup_key\n",
                     PreparedStatement::executeUpdate,
                     cutoffMillis, PURGE_BATCH);
             if (expiredDedup < PURGE_BATCH) {
@@ -403,11 +399,8 @@ public final class PostgresStorage implements StorageEngine {
                                         s.execute("UNLISTEN ripple_ready");
                                     }
                                 } catch (SQLException e) {
-                                    System.getLogger("RippleMQ")
-                                            .log(
-                                                    System.Logger.Level.WARNING,
-                                                    "Notification connection lost",
-                                                    e);
+                                    Logger.getLogger("RippleMQ")
+                                            .log(Level.WARNING, "Notification connection lost", e);
                                     try {
                                         Thread.sleep(5000);
                                     } catch (InterruptedException stop) {
@@ -440,7 +433,8 @@ public final class PostgresStorage implements StorageEngine {
         try {
             return scope.run(source, false, work);
         } catch (RippleException failure) {
-            if (failure.getCause() instanceof SQLException sql) {
+            if (failure.getCause() instanceof SQLException) {
+                SQLException sql = (SQLException) failure.getCause();
                 if ("RP001".equals(sql.getSQLState())) {
                     throw new RippleException(RippleFailure.Code.ACCESS_DENIED, "Topic not writable", sql);
                 }

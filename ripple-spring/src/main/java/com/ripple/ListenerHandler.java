@@ -8,13 +8,40 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
-record ListenerHandler(RippleListener annotation, DefaultBroker broker, DeliveryChecks checks,
-                       ListenerInvoker invoker, TransactionTemplate tx, MessageFilter filter) implements DeliveryHandler {
-    static ListenerHandler create(RippleListener annotation, DefaultBroker broker, DeliveryChecks checks,
-                                  ListenerInvoker invoker, ApplicationContext context) {
+final class ListenerHandler implements DeliveryHandler {
+    private final RippleListener annotation;
+    private final DefaultBroker broker;
+    private final DeliveryChecks checks;
+    private final ListenerInvoker invoker;
+    private final TransactionTemplate tx;
+    private final MessageFilter filter;
+
+    ListenerHandler(
+            RippleListener annotation,
+            DefaultBroker broker,
+            DeliveryChecks checks,
+            ListenerInvoker invoker,
+            TransactionTemplate tx,
+            MessageFilter filter) {
+        this.annotation = annotation;
+        this.broker = broker;
+        this.checks = checks;
+        this.invoker = invoker;
+        this.tx = tx;
+        this.filter = filter;
+    }
+
+    static ListenerHandler create(
+            RippleListener annotation,
+            DefaultBroker broker,
+            DeliveryChecks checks,
+            ListenerInvoker invoker,
+            ApplicationContext context) {
         TransactionTemplate tx = annotation.transactional() || annotation.idempotent()
-                ? transaction(context, broker) : null;
-        return new ListenerHandler(annotation, broker, checks, invoker, tx, MessageFilter.compile(annotation));
+                ? transaction(context, broker)
+                : null;
+        return new ListenerHandler(
+                annotation, broker, checks, invoker, tx, MessageFilter.compile(annotation));
     }
 
     @Override
@@ -40,8 +67,8 @@ record ListenerHandler(RippleListener annotation, DefaultBroker broker, Delivery
                 invoke(d);
             }
             if (status.isRollbackOnly() || !broker.storage().ack(d)) {
-                throw new RippleException(RippleFailure.Code.DELIVERY,
-                        "Rollback or stale delivery");
+                throw new RippleException(
+                        RippleFailure.Code.DELIVERY, "Rollback or stale delivery");
             }
         });
     }
@@ -50,8 +77,9 @@ record ListenerHandler(RippleListener annotation, DefaultBroker broker, Delivery
         if (!filter.matches(d.message())) {
             return;
         }
-        if (annotation.idempotent() && !broker.storage().beginConsumption(
-                d, checks.consumerKey(d, annotation.idempotentKey()))) {
+        if (annotation.idempotent()
+                && !broker.storage().beginConsumption(
+                        d, checks.consumerKey(d, annotation.idempotentKey()))) {
             return;
         }
         invoker.invoke(d);
@@ -59,20 +87,20 @@ record ListenerHandler(RippleListener annotation, DefaultBroker broker, Delivery
 
     private static TransactionTemplate transaction(ApplicationContext context, DefaultBroker broker) {
         DataSource source = context.getBean(RippleAutoConfiguration.class).transactionSource();
-        if (!(source
-                instanceof
-                TransactionAwareDataSourceProxy proxy)
+        if (!(source instanceof TransactionAwareDataSourceProxy)
                 || !broker.storage().usesResource(source)) {
-            throw new RippleException(RippleFailure.Code.TRANSACTION_REQUIRED,
+            throw new RippleException(
+                    RippleFailure.Code.TRANSACTION_REQUIRED,
                     "Transactional delivery requires the auto-configured JDBC storage");
         }
-        PlatformTransactionManager manager =
-                context.getBean(PlatformTransactionManager.class);
-        if (!(manager
-                instanceof
-                DataSourceTransactionManager jdbc)
-            || jdbc.getDataSource() != proxy.getTargetDataSource()) {
-            throw new RippleException(RippleFailure.Code.TRANSACTION_REQUIRED, "Use the same JDBC transaction manager as RippleMQ");
+        TransactionAwareDataSourceProxy proxy = (TransactionAwareDataSourceProxy) source;
+        PlatformTransactionManager manager = context.getBean(PlatformTransactionManager.class);
+        if (!(manager instanceof DataSourceTransactionManager)
+                || ((DataSourceTransactionManager) manager).getDataSource()
+                        != proxy.getTargetDataSource()) {
+            throw new RippleException(
+                    RippleFailure.Code.TRANSACTION_REQUIRED,
+                    "Use the same JDBC transaction manager as RippleMQ");
         }
         return new TransactionTemplate(manager);
     }

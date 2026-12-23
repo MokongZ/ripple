@@ -2,9 +2,9 @@ name: RippleMQ CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [release-0.2-jdk8]
   pull_request:
-    branches: [main, dev]
+    branches: [release-0.2-jdk8]
 
 jobs:
   verify-matrix:
@@ -38,11 +38,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 8
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 8
           cache: maven
 
       - name: Install PostgreSQL 17 and MySQL client
@@ -60,15 +60,14 @@ jobs:
       - name: Pre-populate Maven dependency cache
         run: mvn -B -ntp dependency:go-offline || true
 
-      - name: Run full release rehearsal gate (Checkstyle, 0-skip tests, smoke BOM, SDK API check)
+      - name: Run full verification gate (Checkstyle, unit & integration tests, smoke BOM)
         env:
           RIPPLE_MYSQL_TEST_URL: jdbc:mysql://127.0.0.1:3306/ripple
           RIPPLE_MYSQL_TEST_PASS: ripplepass
           RIPPLE_REDIS_TEST_URL: redis://127.0.0.1:6379
           RIPPLE_REDIS_TEST_PASS: redispass
         run: |
-          RC_VERSION="$(python3 -c 'import xml.etree.ElementTree as ET; v = ET.parse("pom.xml").getroot().findtext("{http://maven.apache.org/POM/4.0.0}version"); print(v.removesuffix("-SNAPSHOT") + "-rc.1")')"
-          python3 release/rehearse.py "$RC_VERSION" --cache "$HOME/.m2/repository"
+          bash verify.sh clean install
 
   schema-upgrade:
     name: Schema Idempotency & Incremental Upgrade Checks

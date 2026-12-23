@@ -5,11 +5,13 @@ import static com.ripple.JdbcQueueUpdates.update;
 import java.sql.*;
 import java.time.*;
 import java.util.*;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import javax.sql.DataSource;
 
 public final class MysqlStorage implements StorageEngine {
     private final int compressionThreshold;
-    private static final System.Logger LOG = System.getLogger(MysqlStorage.class.getName());
+    private static final Logger LOG = Logger.getLogger(MysqlStorage.class.getName());
     private final DataSource source;
     private final JdbcScope scope = new JdbcScope();
     private final MysqlCoordination coordination;
@@ -38,7 +40,7 @@ public final class MysqlStorage implements StorageEngine {
             try {
                 return coordination.listen(wake);
             } catch (RuntimeException failure) {
-                LOG.log(System.Logger.Level.WARNING, "Notification listener unavailable, polling", failure);
+                LOG.log(Level.WARNING, "Notification listener unavailable, polling", failure);
             }
         }
         return StorageEngine.super.listen(wake);
@@ -79,7 +81,7 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     private void register(String topic, String group, String contract) {
-        if (topic.isBlank() || group.isBlank()) {
+        if (topic == null || topic.trim().isEmpty() || group == null || group.trim().isEmpty()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Empty subscription");
         }
         admin().createTopic(topic);
@@ -113,7 +115,7 @@ public final class MysqlStorage implements StorageEngine {
     }
 
     public UUID append(Message m) {
-        return appendBatch(List.of(m)).get(0);
+        return appendBatch(Collections.singletonList(m)).get(0);
     }
 
     public List<UUID> appendBatch(List<Message> messages) {
@@ -130,7 +132,7 @@ public final class MysqlStorage implements StorageEngine {
                     for (Message m : messages) {
                         ids.add(append(c, m));
                     }
-                    return List.copyOf(ids);
+                    return Collections.unmodifiableList(ids);
                 });
         if (!result.isEmpty()) {
             signal();
@@ -144,7 +146,7 @@ public final class MysqlStorage implements StorageEngine {
                 coordination.signal();
             } catch (RuntimeException failure) {
                 // A lost hint must not turn a successful database write into a send failure.
-                LOG.log(System.Logger.Level.WARNING, "Notification failed, polling", failure);
+                LOG.log(Level.WARNING, "Notification failed, polling", failure);
             }
         }
     }
@@ -213,10 +215,8 @@ public final class MysqlStorage implements StorageEngine {
         int n =
                 update(
                         c,
-                        """
-                                INSERT INTO ripple_queue(id,topic,grp,body,ordering,due,available)
-                                SELECT ?,topic,grp,?,?,?,? FROM ripple_sub WHERE topic=?
-                                """,
+                        "INSERT INTO ripple_queue(id,topic,grp,body,ordering,due,available)\n"
++ "SELECT ?,topic,grp,?,?,?,? FROM ripple_sub WHERE topic=?\n",
                         id.toString(),
                         payload.body(),
                         m.orderKey(),
@@ -245,20 +245,18 @@ public final class MysqlStorage implements StorageEngine {
                 rule.setString(1, topic);
                 try (ResultSet rows = rule.executeQuery()) {
                     if (!rows.next()) {
-                        return List.of();
+                        return Collections.emptyList();
                     }
                 }
             }
             try (PreparedStatement s =
                          c.prepareStatement(
-                                 """
-                                         SELECT q.*,h.headers,h.seq AS original_seq
-                                         FROM ripple_queue q JOIN ripple_history h USING(id)
-                                         WHERE q.topic=? AND grp=? AND available<=? AND dead=0
-                                           AND NOT EXISTS (SELECT 1 FROM ripple_queue p WHERE p.topic=q.topic AND p.grp=q.grp
-                                               AND p.ordering=q.ordering AND p.seq<q.seq AND p.skipped=0)
-                                         ORDER BY available,q.seq LIMIT ? FOR UPDATE OF q SKIP LOCKED
-                                         """)) {
+                                 "SELECT q.*,h.headers,h.seq AS original_seq\n"
++ "FROM ripple_queue q JOIN ripple_history h USING(id)\n"
++ "WHERE q.topic=? AND grp=? AND available<=? AND dead=0\n"
++ "  AND NOT EXISTS (SELECT 1 FROM ripple_queue p WHERE p.topic=q.topic AND p.grp=q.grp\n"
++ "      AND p.ordering=q.ordering AND p.seq<q.seq AND p.skipped=0)\n"
++ "ORDER BY available,q.seq LIMIT ? FOR UPDATE OF q SKIP LOCKED\n")) {
                 s.setString(1, topic);
                 s.setString(2, group);
                 s.setLong(3, System.currentTimeMillis());

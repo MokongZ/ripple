@@ -6,6 +6,7 @@ import com.ripple.*;
 
 import java.time.*;
 import java.util.*;
+import java.util.stream.Collectors;
 
 public final class AdminContract {
     public static void check(StorageEngine s) {
@@ -28,28 +29,28 @@ public final class AdminContract {
         UUID tail = s.append(new Message(topic, "two").header("traceId", trace)
                 .header("private", "x&traceId=wrong"));
         Duration lease = Duration.ofSeconds(5);
-        assertTrue(s.claim(topic, a, lease).isEmpty());
+        assertFalse(s.claim(topic, a, lease).isPresent());
         admin.rule(topic, RippleAdmin.Rule.FULL);
-        RippleAdmin.Entry entry = admin.find(id).orElseThrow();
+        RippleAdmin.Entry entry = admin.find(id).orElseThrow(NoSuchElementException::new);
         assertEquals(Thread.currentThread().getName(), entry.sender());
         assertEquals("订单&=+", entry.message().headers().get("tag"));
         assertEquals(2, admin.messages(topic, entry.offset(), 10).size());
-        RippleAdmin.Metadata metadata = admin.metadata(id).orElseThrow();
+        RippleAdmin.Metadata metadata = admin.metadata(id).orElseThrow(NoSuchElementException::new);
         assertEquals(new RippleAdmin.Metadata(entry.offset(), id, topic, entry.created(), id.toString()),
                 metadata);
-        assertEquals(List.of(metadata), admin.metadata(topic, entry.offset(), 1));
-        assertEquals(List.of(metadata), admin.byTraceId(topic, id.toString(), 0, 1));
+        assertEquals(Collections.singletonList(metadata), admin.metadata(topic, entry.offset(), 1));
+        assertEquals(Collections.singletonList(metadata), admin.byTraceId(topic, id.toString(), 0, 1));
         assertTrue(admin.byTraceId(topic, tail.toString(), 0, 1).isEmpty());
         assertEquals(tail, admin.metadata(topic, entry.offset() + 1, 1).get(0).id());
-        assertEquals(trace, admin.metadata(tail).orElseThrow().traceId());
-        assertTrue(admin.metadata(UUID.randomUUID()).isEmpty());
+        assertEquals(trace, admin.metadata(tail).orElseThrow(NoSuchElementException::new).traceId());
+        assertFalse(admin.metadata(UUID.randomUUID()).isPresent());
         assertThrows(IllegalArgumentException.class, () -> admin.metadata(topic, 0, 1001));
         assertEquals(2, admin.groups(topic).size());
         assertTrue(
                 admin.groups(topic).stream()
                         .allMatch(g -> g.backlog() == 2 && g.nextOffset() == entry.offset()));
         assertFalse(admin.deleteGroup(topic, a));
-        StorageEngine.Delivery d = s.claim(topic, b, lease).orElseThrow();
+        StorageEngine.Delivery d = s.claim(topic, b, lease).orElseThrow(NoSuchElementException::new);
         assertEquals(entry.offset(), d.offset());
         assertEquals("订单&=+", d.message().headers().get("tag"));
         assertThrows(IllegalStateException.class, () -> admin.resetTopic(topic, 0));
@@ -71,17 +72,17 @@ public final class AdminContract {
                         });
         assertTrue(worker.poll());
         assertTrue(worker.poll());
-        assertEquals(List.of(id, tail), seen);
+        assertEquals(Arrays.asList(id, tail), seen);
         assertEquals(
-                List.of("START", "ACK"),
-                admin.trace(id).stream().map(RippleAdmin.Trace::action).toList());
+                Arrays.asList("START", "ACK"),
+                admin.trace(id).stream().map(RippleAdmin.Trace::action).collect(Collectors.toList()));
         assertEquals(2, admin.reset(topic, a, entry.offset()));
         assertEquals(1, s.pending(topic, b, false));
         assertTrue(worker.poll());
         assertEquals(id, seen.get(2));
-        assertEquals(1, admin.reset(topic, a, admin.find(tail).orElseThrow().offset()));
+        assertEquals(1, admin.reset(topic, a, admin.find(tail).orElseThrow(NoSuchElementException::new).offset()));
         assertTrue(worker.poll());
-        assertTrue(s.ack(s.claim(topic, b, lease).orElseThrow()));
+        assertTrue(s.ack(s.claim(topic, b, lease).orElseThrow(NoSuchElementException::new)));
         assertEquals(4, admin.resetTopic(topic, 0));
         assertEquals(0, admin.resetTopic(topic, Long.MAX_VALUE));
         assertTrue(admin.deleteGroup(topic, a));

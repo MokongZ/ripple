@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -37,12 +38,12 @@ enum JdbcClaims {
         }
         int size = deliveries.size();
         if (size == 0) {
-            return List.of();
+            return Collections.emptyList();
         }
         // One round trip, independent tokens. The bounded batch uses at most 769 parameters.
         String sql = size == 1 ? update + "? WHERE seq=?"
-                : update + "CASE seq" + " WHEN ? THEN ?".repeat(size)
-                + " END WHERE seq IN (?" + ",?".repeat(size - 1) + ")";
+                : update + "CASE seq" + repeat(" WHEN ? THEN ?", size)
+                + " END WHERE seq IN (?" + repeat(",?", size - 1) + ")";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setLong(1, Math.addExact(System.currentTimeMillis(), lease.toMillis()));
             int index = 2;
@@ -59,6 +60,14 @@ enum JdbcClaims {
                 throw new SQLException("Failed to lease all selected deliveries");
             }
         }
-        return List.copyOf(deliveries);
+        return Collections.unmodifiableList(deliveries);
+    }
+
+    private static String repeat(String value, int count) {
+        StringBuilder builder = new StringBuilder(value.length() * count);
+        for (int i = 0; i < count; i++) {
+            builder.append(value);
+        }
+        return builder.toString();
     }
 }

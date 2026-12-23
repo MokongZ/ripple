@@ -14,6 +14,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.NoSuchElementException;
 import java.util.UUID;
 
 class FileContractTest {
@@ -47,11 +48,12 @@ class FileContractTest {
         store.subscribe("restart", "g");
         UUID id = store.append(new Message("restart", "saved"));
         StorageEngine.Delivery before =
-                store.claim("restart", "g", Duration.ofMillis(100)).orElseThrow();
+                store.claim("restart", "g", Duration.ofMillis(100)).orElseThrow(NoSuchElementException::new);
         Thread.sleep(150);
         FileStorage reopened = new FileStorage(file);
         assertFalse(reopened.ack(before));
-        assertEquals(id, reopened.claim("restart", "g", Duration.ofSeconds(3)).orElseThrow().id());
+        assertEquals(id, reopened.claim("restart", "g", Duration.ofSeconds(3))
+                .orElseThrow(NoSuchElementException::new).id());
     }
 
     @Test
@@ -69,7 +71,7 @@ class FileContractTest {
         store.subscribe("old", "g");
         store.append(new Message("old", "saved").header("k", "v"));
         StorageEngine.Delivery delivery =
-                store.claim("old", "g", Duration.ofSeconds(3)).orElseThrow();
+                store.claim("old", "g", Duration.ofSeconds(3)).orElseThrow(NoSuchElementException::new);
         assertEquals("v", delivery.message().headers().get("k"));
         assertTrue(store.ack(delivery));
         new FileStorage(file);

@@ -2,17 +2,75 @@ package com.ripple.benchmark;
 
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Objects;
 
-public record LatencyStats(
-        String name,
-        long operations,
-        long items,
-        long elapsedNanos,
-        double tps,
-        double p50Ms,
-        double p95Ms,
-        double p99Ms,
-        double maxMs) {
+public final class LatencyStats {
+    private final String name;
+    private final long operations;
+    private final long items;
+    private final long elapsedNanos;
+    private final double tps;
+    private final double p50Ms;
+    private final double p95Ms;
+    private final double p99Ms;
+    private final double maxMs;
+
+    public LatencyStats(
+            String name,
+            long operations,
+            long items,
+            long elapsedNanos,
+            double tps,
+            double p50Ms,
+            double p95Ms,
+            double p99Ms,
+            double maxMs) {
+        this.name = name;
+        this.operations = operations;
+        this.items = items;
+        this.elapsedNanos = elapsedNanos;
+        this.tps = tps;
+        this.p50Ms = p50Ms;
+        this.p95Ms = p95Ms;
+        this.p99Ms = p99Ms;
+        this.maxMs = maxMs;
+    }
+
+    public String name() {
+        return name;
+    }
+
+    public long operations() {
+        return operations;
+    }
+
+    public long items() {
+        return items;
+    }
+
+    public long elapsedNanos() {
+        return elapsedNanos;
+    }
+
+    public double tps() {
+        return tps;
+    }
+
+    public double p50Ms() {
+        return p50Ms;
+    }
+
+    public double p95Ms() {
+        return p95Ms;
+    }
+
+    public double p99Ms() {
+        return p99Ms;
+    }
+
+    public double maxMs() {
+        return maxMs;
+    }
 
     public static LatencyStats of(String name, long items, long elapsedNanos, long[] sampleNanos) {
         long[] sorted = Arrays.copyOf(sampleNanos, sampleNanos.length);
@@ -53,5 +111,35 @@ public record LatencyStats(
                 p95Ms,
                 p99Ms,
                 maxMs);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof LatencyStats)) {
+            return false;
+        }
+        LatencyStats that = (LatencyStats) other;
+        return operations == that.operations
+                && items == that.items
+                && elapsedNanos == that.elapsedNanos
+                && Double.compare(tps, that.tps) == 0
+                && Double.compare(p50Ms, that.p50Ms) == 0
+                && Double.compare(p95Ms, that.p95Ms) == 0
+                && Double.compare(p99Ms, that.p99Ms) == 0
+                && Double.compare(maxMs, that.maxMs) == 0
+                && Objects.equals(name, that.name);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(name, operations, items, elapsedNanos, tps, p50Ms, p95Ms, p99Ms, maxMs);
+    }
+
+    @Override
+    public String toString() {
+        return format();
     }
 }

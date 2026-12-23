@@ -1,6 +1,6 @@
 package com.ripple;
 
-import java.nio.file.Path;
+import java.nio.file.Paths;
 
 @StorageName("file")
 public final class FileProvider implements StorageProvider {
@@ -9,6 +9,9 @@ public final class FileProvider implements StorageProvider {
     }
 
     public StorageEngine open(StorageContext context) {
-        return new FileStorage(Path.of(context.option("path", "ripple.db")), true, JdbcPayload.threshold(context));
+        return new FileStorage(
+                Paths.get(context.option("path", "ripple.db")),
+                true,
+                JdbcPayload.threshold(context));
     }
 }

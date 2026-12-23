@@ -15,8 +15,9 @@ public final class SpringTransactionContext implements JdbcTransactionContext {
 
     @Override
     public boolean bound(DataSource source, Connection connection) {
-        DataSource target = source instanceof TransactionAwareDataSourceProxy proxy
-                ? proxy.getTargetDataSource() : source;
+        DataSource target = source instanceof TransactionAwareDataSourceProxy
+                ? ((TransactionAwareDataSourceProxy) source).getTargetDataSource()
+                : source;
         return TransactionSynchronizationManager.isActualTransactionActive()
                 && DataSourceUtils.isConnectionTransactional(
                         DataSourceUtils.getTargetConnection(connection), target);

@@ -49,7 +49,7 @@ class MessageFeaturesTest {
                 .withPropertyValues("ripple.storage.type=file", "ripple.storage.path=" + dir.resolve("tags.db"));
         runner.withBean(Filtered.class).run(ctx -> {
             RippleTemplate template = ctx.getBean(RippleTemplate.class);
-            for (String tag : List.of("open", "paid", "closed")) {
+            for (String tag : Arrays.asList("open", "paid", "closed")) {
                 template.send(new Message("prices", tag).ordered("x").header("tag", tag)
                         .header("amount", "10.0").header("region", "EU"));
             }
@@ -57,7 +57,7 @@ class MessageFeaturesTest {
                     .header("amount", "9").header("region", "EU"));
             template.send(new Message("prices", "missing").header("tag", "open"));
             Awaitility.await().until(() -> template.storage().pending("prices", "g", false) == 0);
-            assertEquals(List.of("open", "paid"), ctx.getBean(Filtered.class).seen);
+            assertEquals(Arrays.asList("open", "paid"), ctx.getBean(Filtered.class).seen);
         });
         runner.withBean(Conflict.class).run(ctx -> {
             Throwable error = ctx.getStartupFailure();
@@ -90,7 +90,8 @@ class MessageFeaturesTest {
         StorageEngine store = new FileProvider().open(new StorageContext(
                 key -> key.equals("path") ? file.toString() : "128", type -> null));
         store.subscribe("compressed", "g");
-        Message message = new Message("compressed", "订单".repeat(3000)).header("!gzip", "1");
+        Message message = new Message("compressed", String.join("", Collections.nCopies(3000, "订单")))
+                .header("!gzip", "1");
         UUID id = store.append(message);
         RippleTemplate template = new RippleTemplate(store);
         UUID prepared = template.prepare(message, Duration.ofMinutes(1));
@@ -101,7 +102,7 @@ class MessageFeaturesTest {
             assertTrue(rows.getInt(1) < 500);
         }
         FileStorage reopened = new FileStorage(file);
-        assertEquals(message, reopened.admin().find(id).orElseThrow().message());
+        assertEquals(message, reopened.admin().find(id).orElseThrow(NoSuchElementException::new).message());
         new RippleTemplate(reopened).commit(prepared);
         List<StorageEngine.Delivery> batch = reopened.claimBatch("compressed", "g", Duration.ofSeconds(5), 2);
         assertEquals(2, batch.size());
@@ -112,10 +113,15 @@ class MessageFeaturesTest {
 
     private DefaultBroker producer(Supplier<UUID> append, SendPolicy policy) {
         StorageEngine stub = (StorageEngine) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[]{StorageEngine.class}, (proxy, method, args) -> switch (method.getName()) {
-                    case "inTransaction" -> false;
-                    case "append" -> append.get();
-                    default -> throw new AssertionError(method);
+                new Class<?>[]{StorageEngine.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "inTransaction":
+                            return false;
+                        case "append":
+                            return append.get();
+                        default:
+                            throw new AssertionError(method);
+                    }
                 });
         return new DefaultBroker(stub, "", 4096, false, 0, RippleAdmin.Rule.FULL,
                 BrokerTiming.DEFAULT, 0, policy);

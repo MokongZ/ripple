@@ -17,6 +17,8 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.function.IntSupplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 @AutoConfiguration
 @ConditionalOnProperty(name = "ripple.storage.mysql.redis-url")
@@ -60,8 +62,8 @@ public class MysqlRedisConfiguration {
                 try {
                     topic.publishAsync("ready");
                 } catch (RuntimeException e) {
-                    System.getLogger("com.ripple")
-                            .log(System.Logger.Level.WARNING, "Redis notification unavailable", e);
+                    Logger.getLogger("com.ripple")
+                            .log(Level.WARNING, "Redis notification unavailable", e);
                 }
             }
 

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,11 +29,11 @@ class BenchmarkTest {
 
     @Test
     void existingFileIsUntouched(@TempDir Path dir) throws Exception {
-        Path file = Files.writeString(dir.resolve("existing.db"), "sentinel");
+        Path file = Files.write(dir.resolve("existing.db"), "sentinel".getBytes(StandardCharsets.UTF_8));
         BenchmarkConfig config = BenchmarkConfig.parse(new String[]{
                 "--storage=file", "--file=" + file, "--mode=soak", "--purge=true"});
         assertThrows(FileAlreadyExistsException.class, () -> new RippleBenchmark(config).run());
-        assertEquals("sentinel", Files.readString(file));
+        assertEquals("sentinel", new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
     }
 
     @Test

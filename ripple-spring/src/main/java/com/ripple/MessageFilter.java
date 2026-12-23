@@ -2,6 +2,9 @@ package com.ripple;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,13 +14,30 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Compile once at registration. No SQL, reflection or scripting engine. */
-record MessageFilter(Set<String> tags, Predicate<Map<String, String>> predicate, String contract) {
+final class MessageFilter {
+    private static final Set<String> OPERATORS = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList("=", "!=", "<>", ">", ">=", "<", "<=")));
+
+    private final Set<String> tags;
+    private final Predicate<Map<String, String>> predicate;
+    private final String contract;
+
+    MessageFilter(Set<String> tags, Predicate<Map<String, String>> predicate, String contract) {
+        this.tags = tags;
+        this.predicate = predicate;
+        this.contract = contract;
+    }
+
+    String contract() {
+        return contract;
+    }
+
     static MessageFilter compile(RippleListener listener) {
-        TreeSet<String> tags = new TreeSet<>(List.of(listener.tags()));
+        TreeSet<String> tags = new TreeSet<>(Arrays.asList(listener.tags()));
         if (!listener.tag().isEmpty()) {
             tags.add(listener.tag());
         }
-        if (tags.stream().anyMatch(String::isBlank)) {
+        if (tags.stream().anyMatch(tag -> tag == null || tag.trim().isEmpty())) {
             throw invalid();
         }
         String expression = listener.selector().trim();
@@ -31,13 +51,17 @@ record MessageFilter(Set<String> tags, Predicate<Map<String, String>> predicate,
             predicate = parser.parse();
             signature.append('|').append(String.join(" ", parser.tokens));
         }
-        if (listener.strictSequence() || listener.idempotent()
+        if (listener.strictSequence()
+                || listener.idempotent()
                 || listener.failurePolicy() == RippleListener.FailurePolicy.SKIP) {
             signature.append("#").append(listener.strictSequence()).append(':')
                     .append(listener.idempotent()).append(':').append(listener.idempotentKey())
                     .append(':').append(listener.failurePolicy());
         }
-        return new MessageFilter(Set.copyOf(tags), predicate, signature.toString());
+        return new MessageFilter(
+                Collections.unmodifiableSet(new HashSet<>(tags)),
+                predicate,
+                signature.toString());
     }
 
     boolean matches(Message message) {
@@ -67,7 +91,8 @@ record MessageFilter(Set<String> tags, Predicate<Map<String, String>> predicate,
                     position++;
                     continue;
                 }
-                if (tokens.size() >= 128 || !matcher.region(position, expression.length()).lookingAt()) {
+                if (tokens.size() >= 128
+                        || !matcher.region(position, expression.length()).lookingAt()) {
                     throw invalid();
                 }
                 tokens.add(matcher.group());
@@ -125,13 +150,13 @@ record MessageFilter(Set<String> tags, Predicate<Map<String, String>> predicate,
             String key = next();
             String operator = next();
             String literal = next();
-            if (!key.matches("[a-zA-Z_][a-zA-Z_0-9.-]*")
-                    || !Set.of("=", "!=", "<>", ">", ">=", "<", "<=").contains(operator)) {
+            if (!key.matches("[a-zA-Z_][a-zA-Z_0-9.-]*") || !OPERATORS.contains(operator)) {
                 throw invalid();
             }
             if (literal.startsWith("'")) {
                 String value = literal.substring(1, literal.length() - 1).replace("''", "'");
-                return headers -> headers.containsKey(key) && compare(headers.get(key).compareTo(value), operator);
+                return headers -> headers.containsKey(key)
+                        && compare(headers.get(key).compareTo(value), operator);
             }
             if (!literal.matches("-?[0-9]+(?:[.][0-9]+)?")) {
                 throw invalid();
@@ -151,15 +176,23 @@ record MessageFilter(Set<String> tags, Predicate<Map<String, String>> predicate,
         }
 
         private boolean compare(int delta, String operator) {
-            return switch (operator) {
-                case "=" -> delta == 0;
-                case "!=", "<>" -> delta != 0;
-                case ">" -> delta > 0;
-                case ">=" -> delta >= 0;
-                case "<" -> delta < 0;
-                case "<=" -> delta <= 0;
-                default -> throw invalid();
-            };
+            switch (operator) {
+                case "=":
+                    return delta == 0;
+                case "!=":
+                case "<>":
+                    return delta != 0;
+                case ">":
+                    return delta > 0;
+                case ">=":
+                    return delta >= 0;
+                case "<":
+                    return delta < 0;
+                case "<=":
+                    return delta <= 0;
+                default:
+                    throw invalid();
+            }
         }
     }
 }

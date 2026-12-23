@@ -2,9 +2,15 @@ package com.ripple;
 
 import com.ripple.api.util.NamedThreadFactory;
 
-import java.sql.SQLTransientException;
 import java.sql.SQLException;
-import java.util.concurrent.*;
+import java.sql.SQLTransientException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 final class ProducerDispatch implements AutoCloseable {
@@ -13,8 +19,15 @@ final class ProducerDispatch implements AutoCloseable {
 
     ProducerDispatch(SendPolicy policy) {
         this.policy = policy;
-        pool = policy.timeout().isZero() ? null : new ThreadPoolExecutor(0, 16, 30, TimeUnit.SECONDS,
-                new SynchronousQueue<>(), new NamedThreadFactory("ripple-send"));
+        pool = policy.timeout().isZero()
+                ? null
+                : new ThreadPoolExecutor(
+                        0,
+                        16,
+                        30,
+                        TimeUnit.SECONDS,
+                        new SynchronousQueue<>(),
+                        new NamedThreadFactory("ripple-send"));
     }
 
     <T> T send(StorageEngine store, boolean keyed, Supplier<T> append) {
@@ -34,19 +47,21 @@ final class ProducerDispatch implements AutoCloseable {
             return task.get(policy.timeout().toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             task.cancel(true);
-            throw new RippleException(RippleFailure.Code.TIMEOUT, "Send timed out, outcome unknown", e);
+            throw new RippleException(
+                    RippleFailure.Code.TIMEOUT, "Send timed out, outcome unknown", e);
         } catch (InterruptedException e) {
             task.cancel(true);
             Thread.currentThread().interrupt();
             throw new RippleException(RippleFailure.Code.DELIVERY, "Send interrupted", e);
         } catch (ExecutionException e) {
-            if (e.getCause() instanceof RuntimeException failure) {
-                throw failure;
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) {
+                throw (RuntimeException) cause;
             }
-            if (e.getCause() instanceof Error error) {
-                throw error;
+            if (cause instanceof Error) {
+                throw (Error) cause;
             }
-            throw new RippleException(RippleFailure.Code.DELIVERY, "Send failed", e.getCause());
+            throw new RippleException(RippleFailure.Code.DELIVERY, "Send failed", cause);
         }
     }
 
@@ -63,16 +78,19 @@ final class ProducerDispatch implements AutoCloseable {
                     TimeUnit.NANOSECONDS.sleep(policy.backoff().toNanos());
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    throw new RippleException(RippleFailure.Code.DELIVERY, "Retry interrupted", interrupted);
+                    throw new RippleException(
+                            RippleFailure.Code.DELIVERY, "Retry interrupted", interrupted);
                 }
             }
         }
     }
 
     private boolean transientFailure(RippleException failure) {
-        if (failure.code() != RippleFailure.Code.STORAGE || !(failure.getCause() instanceof SQLException sql)) {
+        if (failure.code() != RippleFailure.Code.STORAGE
+                || !(failure.getCause() instanceof SQLException)) {
             return false;
         }
+        SQLException sql = (SQLException) failure.getCause();
         String state = sql.getSQLState();
         return sql instanceof SQLTransientException
                 || (state != null && (state.startsWith("08") || state.startsWith("40")))

@@ -1,0 +1,3 @@
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+com.ripple.RippleAutoConfiguration,\
+com.ripple.RippleMetricsConfiguration

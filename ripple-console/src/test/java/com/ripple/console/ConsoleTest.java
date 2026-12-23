@@ -9,31 +9,71 @@ import com.ripple.StorageEngine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.NoSuchElementException;
 import java.util.UUID;
 
 class ConsoleTest {
-    private final HttpClient client = HttpClient.newHttpClient();
     private final String token = UUID.randomUUID().toString();
 
-    private HttpResponse<String> request(Console console, String path, boolean auth, String confirmation)
-            throws IOException, InterruptedException {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(
-                URI.create("http://127.0.0.1:" + console.port() + path)).timeout(Duration.ofSeconds(5));
+    private static final class Response {
+        private final int statusCode;
+        private final String body;
+
+        Response(int statusCode, String body) {
+            this.statusCode = statusCode;
+            this.body = body;
+        }
+
+        int statusCode() {
+            return statusCode;
+        }
+
+        String body() {
+            return body;
+        }
+    }
+
+    private Response request(Console console, String path, boolean auth, String confirmation)
+            throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(
+                "http://127.0.0.1:" + console.port() + path).openConnection();
+        conn.setConnectTimeout(5000);
+        conn.setReadTimeout(5000);
         if (auth) {
-            builder.header("Authorization", "Bearer " + token);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
         }
         if (confirmation != null) {
-            builder.header("X-Confirm-Id", confirmation).POST(HttpRequest.BodyPublishers.noBody());
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("X-Confirm-Id", confirmation);
+            conn.setFixedLengthStreamingMode(0);
+            conn.setDoOutput(true);
+            conn.getOutputStream().close();
         }
-        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        int status = conn.getResponseCode();
+        InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        String body = "";
+        if (stream != null) {
+            try (InputStream in = stream) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[4096];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                }
+                body = new String(out.toByteArray(), StandardCharsets.UTF_8);
+            }
+        }
+        conn.disconnect();
+        return new Response(status, body);
     }
 
     @Test
@@ -67,7 +107,8 @@ class ConsoleTest {
         writer.subscribe("orders", "billing");
         UUID id = writer.append(new Message("orders", "private-content").header("key", "private-header")
                 .header("traceId", "trace-orders").businessKey("private-key"));
-        StorageEngine.Delivery delivery = writer.claim("orders", "billing", Duration.ofSeconds(10)).orElseThrow();
+        StorageEngine.Delivery delivery = writer.claim("orders", "billing", Duration.ofSeconds(10))
+                .orElseThrow(NoSuchElementException::new);
         writer.admin().record(delivery, "DEAD");
         assertTrue(writer.deadLetter(delivery));
         FileStorage reader = FileStorage.openExisting(file);

@@ -20,7 +20,17 @@ class LocalEventsTest {
         }
     }
 
-    record Local(String data) {}
+    static final class Local {
+        private final String data;
+
+        Local(String data) {
+            this.data = data;
+        }
+
+        String data() {
+            return data;
+        }
+    }
 
     @Configuration
     @EnableAsync

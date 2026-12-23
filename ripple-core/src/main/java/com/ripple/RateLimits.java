@@ -51,7 +51,34 @@ final class RateLimits {
         return true;
     }
 
-    record Reservation(long window, String topic, String group, int count) {
+    static final class Reservation {
+        private final long window;
+        private final String topic;
+        private final String group;
+        private final int count;
+
+        Reservation(long window, String topic, String group, int count) {
+            this.window = window;
+            this.topic = topic;
+            this.group = group;
+            this.count = count;
+        }
+
+        long window() {
+            return window;
+        }
+
+        String topic() {
+            return topic;
+        }
+
+        String group() {
+            return group;
+        }
+
+        int count() {
+            return count;
+        }
     }
 
     synchronized Reservation reserve(String topic, String group, int requested) {

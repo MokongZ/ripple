@@ -1,5 +1,7 @@
 package com.ripple.console;
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
+import com.fasterxml.jackson.annotation.PropertyAccessor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -13,26 +15,34 @@ import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UnsupportedEncodingException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
 public final class Console implements AutoCloseable {
-    private static final System.Logger LOG = System.getLogger(Console.class.getName());
+    private static final Logger LOG = Logger.getLogger(Console.class.getName());
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+            .setVisibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY);
     private final HttpServer server;
     private final ThreadPoolExecutor workers;
     private final StorageEngine store;
@@ -66,23 +76,32 @@ public final class Console implements AutoCloseable {
     }
 
     private void handle(HttpExchange request) throws IOException {
-        try (request) {
+        try {
             request.getResponseHeaders().set("Cache-Control", "no-store");
             request.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
             request.getResponseHeaders().set("Content-Security-Policy",
                     "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
             String path = request.getRequestURI().getPath();
-            String type = switch (path) {
-                case "/" -> "text/html";
-                case "/app.js" -> "text/javascript";
-                case "/app.css" -> "text/css";
-                default -> null;
-            };
+            String type;
+            switch (path) {
+                case "/":
+                    type = "text/html";
+                    break;
+                case "/app.js":
+                    type = "text/javascript";
+                    break;
+                case "/app.css":
+                    type = "text/css";
+                    break;
+                default:
+                    type = null;
+                    break;
+            }
             if (type != null && request.getRequestMethod().equals("GET")) {
                 String name = path.equals("/") ? "/index.html" : path;
                 try (InputStream input = Console.class.getResourceAsStream("/ui" + name)) {
                     if (input != null) {
-                        respond(request, 200, type, input.readAllBytes());
+                        respond(request, 200, type, readAllBytes(input));
                         return;
                     }
                 }
@@ -107,7 +126,7 @@ public final class Console implements AutoCloseable {
                     int generation = Integer.parseInt(required(params, "generation"));
                     String action = required(params, "action");
                     boolean changed = decide(id, generation, action);
-                    LOG.log(System.Logger.Level.INFO, "Console transaction " + id + " " + action
+                    LOG.log(Level.INFO, "Console transaction " + id + " " + action
                             + " accepted=" + changed);
                     json(request, changed ? 200 : 409, changed ? "OK" : "Refresh transaction");
                 } else if (path.equals("/api/redrive")) {
@@ -121,7 +140,7 @@ public final class Console implements AutoCloseable {
                         return;
                     }
                     boolean changed = store.redrive(id, required(params, "group"));
-                    LOG.log(System.Logger.Level.INFO, "Console redrive id=" + id + " accepted=" + changed);
+                    LOG.log(Level.INFO, "Console redrive id=" + id + " accepted=" + changed);
                     json(request, changed ? 200 : 409, changed ? "已重投" : "消息已不在死信队列或同键消息正在投递");
                 } else if (request.getRequestMethod().equals("GET")) {
                     Object result = read(path, params);
@@ -132,10 +151,22 @@ public final class Console implements AutoCloseable {
             } catch (IllegalArgumentException error) {
                 json(request, 400, "请求参数有误");
             } catch (RuntimeException error) {
-                LOG.log(System.Logger.Level.WARNING, "Console request failed: " + error.getClass().getName());
+                LOG.log(Level.WARNING, "Console request failed: " + error.getClass().getName());
                 json(request, 503, "存储查询失败，请检查连接和表结构");
             }
+        } finally {
+            request.close();
         }
+    }
+
+    private static byte[] readAllBytes(InputStream input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            output.write(buffer, 0, read);
+        }
+        return output.toByteArray();
     }
 
     private boolean decide(UUID id, int generation, String action) {
@@ -143,11 +174,17 @@ public final class Console implements AutoCloseable {
         if (action.equals("resume")) {
             return tx.resume(id, generation);
         }
-        MessageTransactions.State decision = switch (action) {
-            case "commit" -> MessageTransactions.State.COMMITTED;
-            case "rollback" -> MessageTransactions.State.ROLLED_BACK;
-            default -> throw new IllegalArgumentException("Invalid decision");
-        };
+        MessageTransactions.State decision;
+        switch (action) {
+            case "commit":
+                decision = MessageTransactions.State.COMMITTED;
+                break;
+            case "rollback":
+                decision = MessageTransactions.State.ROLLED_BACK;
+                break;
+            default:
+                throw new IllegalArgumentException("Invalid decision");
+        }
         MessageTransactions.Check fence = new MessageTransactions.Check(id, null, generation);
         MessageTransactions.Status status = tx.resolve(id, decision, fence);
         return status.state() == decision && status.checks() == generation;
@@ -155,37 +192,65 @@ public final class Console implements AutoCloseable {
 
     private Object read(String path, Map<String, String> params) {
         RippleAdmin admin = store.admin();
-        return switch (path) {
-            case "/api/transactions" -> Map.of("items", store.transactions().pending(100),
-                    "decisions", decisions);
-            case "/api/overview" -> Map.of("topics", admin.topics(), "writable", writable, "decisions", decisions,
-                    "clients", admin.clients(Instant.now().minusSeconds(60)));
-            case "/api/groups" -> admin.groups(required(params, "topic"));
-            case "/api/messages" -> history(admin, params).stream()
-                    .map(this::metadata).toList();
-            case "/api/message" -> admin.metadata(UUID.fromString(required(params, "id")))
-                    .map(entry -> Map.of("entry", metadata(entry), "trace", admin.trace(entry.id())))
-                    .orElse(null);
-            case "/api/dead" -> store.deadLetters(required(params, "topic"), required(params, "group"), 100);
-            default -> null;
-        };
+        switch (path) {
+            case "/api/transactions": {
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("items", store.transactions().pending(100));
+                result.put("decisions", decisions);
+                return result;
+            }
+            case "/api/overview": {
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("topics", admin.topics());
+                result.put("writable", writable);
+                result.put("decisions", decisions);
+                result.put("clients", admin.clients(Instant.now().minusSeconds(60)));
+                return result;
+            }
+            case "/api/groups":
+                return admin.groups(required(params, "topic"));
+            case "/api/messages":
+                return history(admin, params).stream()
+                        .map(this::metadata).collect(Collectors.toList());
+            case "/api/message":
+                return admin.metadata(UUID.fromString(required(params, "id")))
+                        .map(entry -> {
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("entry", metadata(entry));
+                            result.put("trace", admin.trace(entry.id()));
+                            return result;
+                        })
+                        .orElse(null);
+            case "/api/dead":
+                return store.deadLetters(required(params, "topic"), required(params, "group"), 100);
+            default:
+                return null;
+        }
     }
 
     private List<RippleAdmin.Metadata> history(RippleAdmin admin, Map<String, String> params) {
         String topic = required(params, "topic");
         long from = Long.parseLong(params.getOrDefault("from", "0"));
-        return switch (params.getOrDefault("field", "")) {
-            case "" -> admin.metadata(topic, from, 25);
-            case "businessKey" -> admin.byBusinessKey(topic, required(params, "value"), from, 25);
-            case "traceId" -> admin.byTraceId(topic, required(params, "value"), from, 25);
-            default -> throw new IllegalArgumentException("Unsupported search field");
-        };
+        switch (params.getOrDefault("field", "")) {
+            case "":
+                return admin.metadata(topic, from, 25);
+            case "businessKey":
+                return admin.byBusinessKey(topic, required(params, "value"), from, 25);
+            case "traceId":
+                return admin.byTraceId(topic, required(params, "value"), from, 25);
+            default:
+                throw new IllegalArgumentException("Unsupported search field");
+        }
     }
 
     private Map<String, String> metadata(RippleAdmin.Metadata entry) {
-        return Map.of("id", entry.id().toString(), "topic", entry.topic(),
-                "offset", Long.toString(entry.offset()), "created", entry.created().toString(),
-                "traceId", entry.traceId());
+        Map<String, String> result = new LinkedHashMap<>();
+        result.put("id", entry.id().toString());
+        result.put("topic", entry.topic());
+        result.put("offset", Long.toString(entry.offset()));
+        result.put("created", entry.created().toString());
+        result.put("traceId", entry.traceId());
+        return Collections.unmodifiableMap(result);
     }
 
     private static Map<String, String> query(String raw) {
@@ -194,7 +259,11 @@ public final class Console implements AutoCloseable {
             for (String pair : raw.split("&")) {
                 String[] parts = pair.split("=", 2);
                 if (parts.length == 2) {
-                    params.put(parts[0], URLDecoder.decode(parts[1], StandardCharsets.UTF_8));
+                    try {
+                        params.put(parts[0], URLDecoder.decode(parts[1], StandardCharsets.UTF_8.name()));
+                    } catch (UnsupportedEncodingException impossible) {
+                        throw new IllegalStateException(impossible);
+                    }
                 }
             }
         }
@@ -203,7 +272,7 @@ public final class Console implements AutoCloseable {
 
     private static String required(Map<String, String> values, String name) {
         String value = values.get(name);
-        if (value == null || value.isBlank()) {
+        if (value == null || value.trim().isEmpty()) {
             throw new IllegalArgumentException("Missing " + name);
         }
         return value;
@@ -229,7 +298,7 @@ public final class Console implements AutoCloseable {
         String type = env.getOrDefault("RIPPLE_CONSOLE_STORAGE", "postgresql");
         StorageEngine store;
         if ("file".equals(type)) {
-            store = FileStorage.openExisting(Path.of(required(env, "RIPPLE_CONSOLE_FILE")));
+            store = FileStorage.openExisting(Paths.get(required(env, "RIPPLE_CONSOLE_FILE")));
         } else {
             StorageProvider provider = StorageProvider.select(type);
             HikariConfig config = new HikariConfig();
@@ -246,6 +315,6 @@ public final class Console implements AutoCloseable {
                 Boolean.parseBoolean(env.get("RIPPLE_CONSOLE_DECISIONS")),
                 Integer.parseInt(env.getOrDefault("RIPPLE_CONSOLE_PORT", "8787")));
         Runtime.getRuntime().addShutdownHook(new Thread(console::close));
-        LOG.log(System.Logger.Level.INFO, "Ripple Console http://127.0.0.1:" + console.port());
+        LOG.log(Level.INFO, "Ripple Console http://127.0.0.1:" + console.port());
     }
 }
