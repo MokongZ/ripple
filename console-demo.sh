@@ -10,7 +10,7 @@ fi
 db="${1:-./ripple-demo.db}"
 bash demo.sh "$db"
 
-console_jar="ripple-console/target/ripple-console-0.2.0.jar"
+console_jar="ripple-console/target/ripple-console-0.3.0-SNAPSHOT.jar"
 if [[ ! -f "$console_jar" ]]; then
     mvn -B -ntp -pl ripple-console -am -DskipTests package
 fi

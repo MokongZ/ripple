@@ -323,7 +323,7 @@ mvn -pl ripple-console -am package
 export RIPPLE_CONSOLE_STORAGE=file
 export RIPPLE_CONSOLE_FILE="$PWD/ripple-demo.db"
 export RIPPLE_CONSOLE_TOKEN="$(openssl rand -hex 32)"
-java -jar ripple-console/target/ripple-console-0.2.0.jar
+java -jar ripple-console/target/ripple-console-0.3.0-SNAPSHOT.jar
 ```
 
 | 环境变量 | 说明 |

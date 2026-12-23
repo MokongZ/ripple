@@ -7,7 +7,7 @@ if [[ -z "${JAVA_HOME:-}" && -d "/Library/Java/JavaVirtualMachines/jdk-17.jdk/Co
     export JAVA_HOME="/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home"
     export PATH="$JAVA_HOME/bin:$PATH"
 fi
-jar="ripple-benchmark/target/ripple-benchmark-0.2.0.jar"
+jar="ripple-benchmark/target/ripple-benchmark-0.3.0-SNAPSHOT.jar"
 mvn -B -ntp -o -pl ripple-benchmark -am -DskipTests package
 work=$(mktemp -d /tmp/ripplebench.XXXXXXXX)
 port=${PG_BENCH_PORT:-56495}
