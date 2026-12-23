@@ -28,9 +28,10 @@ def model(file):
 def prepare(work, version):
     root = model(ROOT / "pom.xml")
     original = root.findtext(NS + "version")
-    require(original.endswith("-SNAPSHOT"), "Expected a development version")
-    require(version.split("-")[0] == original.removesuffix("-SNAPSHOT"),
-            "Candidate must match the development version")
+    base = original.removesuffix("-SNAPSHOT")
+    require(re.fullmatch(r"\d+\.\d+\.\d+", base), "Expected a release or SNAPSHOT version")
+    require(version.split("-")[0] == base,
+            "Candidate must match the project version")
     modules = [node.text for node in root.find(NS + "modules")]
     managed = {node.text for node in model(ROOT / "ripple-bom/pom.xml").findall(
         f"{NS}dependencyManagement/{NS}dependencies/{NS}dependency/{NS}artifactId")}

@@ -65,7 +65,7 @@ bash console-demo.sh
         <dependency>
             <groupId>com.ripple</groupId>
             <artifactId>ripple-bom</artifactId>
-            <version>0.2.0-SNAPSHOT</version>
+            <version>0.2.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>

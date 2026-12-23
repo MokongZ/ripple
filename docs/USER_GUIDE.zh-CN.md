@@ -37,7 +37,7 @@ psql -X -v ON_ERROR_STOP=1 -d mydb -f ripple-storage-postgresql/src/main/resourc
 <dependency>
     <groupId>com.ripple</groupId>
     <artifactId>ripple-spring-boot-starter</artifactId>
-    <version>0.2.0-SNAPSHOT</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
@@ -75,7 +75,7 @@ template.sendAsync(message, producerExecutor);
 <dependency>
     <groupId>com.ripple</groupId>
     <artifactId>ripple-spring-boot-starter-mysql</artifactId>
-    <version>0.2.0-SNAPSHOT</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
@@ -323,7 +323,7 @@ mvn -pl ripple-console -am package
 export RIPPLE_CONSOLE_STORAGE=file
 export RIPPLE_CONSOLE_FILE="$PWD/ripple-demo.db"
 export RIPPLE_CONSOLE_TOKEN="$(openssl rand -hex 32)"
-java -jar ripple-console/target/ripple-console-0.2.0-SNAPSHOT.jar
+java -jar ripple-console/target/ripple-console-0.2.0.jar
 ```
 
 | 环境变量 | 说明 |

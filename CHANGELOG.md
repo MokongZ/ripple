@@ -2,7 +2,7 @@
 
 All notable changes to **RippleMQ** are documented in this file.
 
-## [0.2.0-SNAPSHOT] - Unreleased
+## [0.2.0] - 2026-12-23
 
 ### Added
 - **Pluggable Storage Architecture**: ServiceLoader-based `StorageEngine` / `StorageProvider` SPI with `@StorageName` lazy discovery, classloader isolation, and cross-engine contract suite (`ripple-storage-tck`).

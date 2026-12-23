@@ -9,7 +9,7 @@
     <groupId>com.ripple</groupId>
     <artifactId>ripplemq</artifactId>
     <name>RippleMQ</name>
-    <version>0.2.0-SNAPSHOT</version>
+    <version>0.2.0</version>
     <packaging>pom</packaging>
     <description>Lightweight, brokerless, database-backed message queue and transactional event bus for Java and Spring Boot.</description>
     <url>https://github.com/MokongZ/ripple</url>
