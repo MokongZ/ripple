@@ -196,6 +196,16 @@ Measured on a single developer machine (JDK 17.0.12, isolated local PostgreSQL 1
 
 ---
 
+## Version Compatibility
+
+| Version / Branch | JDK | Spring Boot | Status & Policy |
+|---|---|---|---|
+| **`0.2.0`** (`master`, tag `v0.2.0`) | 17+ | 3.5.x | Stable release |
+| **`0.2.1-jre8`** (`release-0.2-jdk8`, tag `v0.2.1-jre8`) | 8+ | 2.7.x | Compatibility maintenance (critical bug & security fixes only) |
+| **`0.3.x`** (`dev`, `0.3.0-SNAPSHOT`) | Core: 8 (planned), Console/Bench: 17+ | Boot 2.7 & 3.x starters (planned) | Active development |
+
+---
+
 ## Project Modules
 
 | Layer | Modules |
