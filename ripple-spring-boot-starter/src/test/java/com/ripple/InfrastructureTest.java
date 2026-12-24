@@ -25,20 +25,24 @@ public class InfrastructureTest {
             throw new IllegalStateException("Unexpected initialization");
         }
 
+        @Override
         public String name() {
             return "broken";
         }
 
+        @Override
         public StorageEngine open(StorageContext context) {
             throw new AssertionError();
         }
     }
 
     public static class Legacy implements StorageProvider {
+        @Override
         public String name() {
             return "legacy";
         }
 
+        @Override
         public StorageEngine open(StorageContext context) {
             throw new AssertionError();
         }

@@ -10,10 +10,70 @@ import javax.sql.DataSource;
 public final class MysqlStorage implements StorageEngine {
     private final int compressionThreshold;
     private static final System.Logger LOG = System.getLogger(MysqlStorage.class.getName());
+    private static final String INSERT_HISTORY =
+            """
+                    INSERT INTO ripple_history (id, topic, body, ordering, due, sender, created, headers)
+                    SELECT ?, topic, ?, ?, ?, ?, ?, ?
+                    FROM ripple_catalog
+                    WHERE topic = ? AND policy IN ('FULL', 'WRITE')
+                    """;
+    private static final String INSERT_QUEUE =
+            """
+                    INSERT INTO ripple_queue (id, topic, grp, body, ordering, due, available)
+                    SELECT ?, topic, grp, ?, ?, ?, ?
+                    FROM ripple_sub
+                    WHERE topic = ?
+                    """;
+    private static final String CHECK_READABLE =
+            "SELECT topic FROM ripple_catalog WHERE topic=? AND policy IN ('FULL','READ') FOR SHARE";
+    private static final String CLAIM =
+            """
+                    SELECT q.*, h.headers, h.seq AS original_seq
+                    FROM ripple_queue q
+                    JOIN ripple_history h USING (id)
+                    WHERE q.topic = ?
+                      AND grp = ?
+                      AND available <= ?
+                      AND dead = 0
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM ripple_queue p
+                          WHERE p.topic = q.topic
+                            AND p.grp = q.grp
+                            AND p.ordering = q.ordering
+                            AND p.seq < q.seq
+                            AND p.skipped = 0
+                      )
+                    ORDER BY available, q.seq
+                    LIMIT ?
+                    FOR UPDATE OF q SKIP LOCKED
+                    """;
+    private static final String PURGE_HISTORY =
+            """
+                    DELETE FROM ripple_history
+                    WHERE created < ?
+                      AND NOT EXISTS (SELECT 1 FROM ripple_queue WHERE id = ripple_history.id)
+                    LIMIT ?
+                    """;
+    private static final String PURGE_DEDUP =
+            """
+                    DELETE FROM ripple_consumer_dedup
+                    WHERE recorded_at < ?
+                      AND NOT EXISTS (SELECT 1 FROM ripple_history WHERE id = ripple_consumer_dedup.id)
+                    LIMIT ?
+                    """;
+    private static final String PURGE_EVENTS =
+            """
+                    DELETE FROM ripple_events
+                    WHERE stamp < ?
+                      AND NOT EXISTS (SELECT 1 FROM ripple_history WHERE id = ripple_events.id)
+                    LIMIT ?
+                    """;
     private final DataSource source;
     private final JdbcScope scope = new JdbcScope();
     private final MysqlCoordination coordination;
     private final RippleAdmin admin = new MysqlAdmin() {
+        @Override
         protected <T> T transaction(Work<T> work) {
             return write(work::run);
         }
@@ -33,6 +93,7 @@ public final class MysqlStorage implements StorageEngine {
         this.coordination = coordination;
     }
 
+    @Override
     public AutoCloseable listen(Runnable wake) {
         if (coordination != null) {
             try {
@@ -49,6 +110,7 @@ public final class MysqlStorage implements StorageEngine {
         return scope.active(source);
     }
 
+    @Override
     public boolean usesResource(Object resource) {
         return source == resource;
     }
@@ -62,10 +124,12 @@ public final class MysqlStorage implements StorageEngine {
         return scope.run(source, true, operation);
     }
 
+    @Override
     public boolean advanceSequence(Delivery d, String stream, long sequence) {
         return JdbcSequence.MYSQL.advance(scope, source, d, stream, sequence);
     }
 
+    @Override
     public void subscribe(String topic, String group) {
         subscribe(topic, group, "");
     }
@@ -99,8 +163,10 @@ public final class MysqlStorage implements StorageEngine {
         return JdbcDedup.MYSQL.consume(scope, source, delivery, key);
     }
 
+    @Override
     public MessageTransactions transactions() {
         return new JdbcTransactions("ripple_message_tx", false, compressionThreshold) {
+            @Override
             <T> T transaction(Work<T> work) {
                 return write(work::run);
             }
@@ -110,6 +176,7 @@ public final class MysqlStorage implements StorageEngine {
                 signal();
             }
 
+            @Override
             UUID publish(Connection c, Message message) throws SQLException {
                 lockTopic(c, message.topic(), message.orderKey() != null);
                 return append(c, message);
@@ -117,10 +184,12 @@ public final class MysqlStorage implements StorageEngine {
         };
     }
 
+    @Override
     public UUID append(Message m) {
         return appendBatch(List.of(m)).get(0);
     }
 
+    @Override
     public List<UUID> appendBatch(List<Message> messages) {
         Map<String, Boolean> topicLocks = new TreeMap<>();
         for (Message m : messages) {
@@ -154,6 +223,7 @@ public final class MysqlStorage implements StorageEngine {
         }
     }
 
+    @Override
     public boolean cancel(UUID id, String group) {
         return write(c ->
                 update(
@@ -164,6 +234,7 @@ public final class MysqlStorage implements StorageEngine {
                 == 1);
     }
 
+    @Override
     public boolean reschedule(UUID id, String group, Instant due) {
         return write(c ->
                 update(
@@ -203,7 +274,7 @@ public final class MysqlStorage implements StorageEngine {
         Long due = m.deliverAt() == null ? null : m.deliverAt().toEpochMilli();
         if (update(
                 c,
-                "INSERT INTO ripple_history(id,topic,body,ordering,due,sender,created,headers) SELECT ?,topic,?,?,?,?,?,? FROM ripple_catalog WHERE topic=? AND policy IN ('FULL','WRITE')",
+                INSERT_HISTORY,
                 id.toString(),
                 payload.body(),
                 m.orderKey(),
@@ -218,10 +289,7 @@ public final class MysqlStorage implements StorageEngine {
         int n =
                 update(
                         c,
-                        """
-                                INSERT INTO ripple_queue(id,topic,grp,body,ordering,due,available)
-                                SELECT ?,topic,grp,?,?,?,? FROM ripple_sub WHERE topic=?
-                                """,
+                        INSERT_QUEUE,
                         id.toString(),
                         payload.body(),
                         m.orderKey(),
@@ -235,6 +303,7 @@ public final class MysqlStorage implements StorageEngine {
         return id;
     }
 
+    @Override
     public Optional<Delivery> claim(String topic, String group, Duration lease) {
         return claimBatch(topic, group, lease, 1).stream().findFirst();
     }
@@ -244,9 +313,7 @@ public final class MysqlStorage implements StorageEngine {
         StorageEngine.validateClaim(lease, limit);
         return write(c -> {
             // Shared with other consumers, exclusive against an administrative reset.
-            try (PreparedStatement rule =
-                         c.prepareStatement(
-                                 "SELECT topic FROM ripple_catalog WHERE topic=? AND policy IN ('FULL','READ') FOR SHARE")) {
+            try (PreparedStatement rule = c.prepareStatement(CHECK_READABLE)) {
                 rule.setString(1, topic);
                 try (ResultSet rows = rule.executeQuery()) {
                     if (!rows.next()) {
@@ -254,16 +321,7 @@ public final class MysqlStorage implements StorageEngine {
                     }
                 }
             }
-            try (PreparedStatement s =
-                         c.prepareStatement(
-                                 """
-                                         SELECT q.*,h.headers,h.seq AS original_seq
-                                         FROM ripple_queue q JOIN ripple_history h USING(id)
-                                         WHERE q.topic=? AND grp=? AND available<=? AND dead=0
-                                           AND NOT EXISTS (SELECT 1 FROM ripple_queue p WHERE p.topic=q.topic AND p.grp=q.grp
-                                               AND p.ordering=q.ordering AND p.seq<q.seq AND p.skipped=0)
-                                         ORDER BY available,q.seq LIMIT ? FOR UPDATE OF q SKIP LOCKED
-                                         """)) {
+            try (PreparedStatement s = c.prepareStatement(CLAIM)) {
                 s.setString(1, topic);
                 s.setString(2, group);
                 s.setLong(3, System.currentTimeMillis());
@@ -275,6 +333,7 @@ public final class MysqlStorage implements StorageEngine {
         });
     }
 
+    @Override
     public boolean ack(Delivery d) {
         return write(c -> JdbcQueueUpdates.MYSQL.ack(c, d));
     }
@@ -286,39 +345,48 @@ public final class MysqlStorage implements StorageEngine {
         return write(c -> JdbcQueueUpdates.MYSQL.change(c, d, delay, renew, dead));
     }
 
+    @Override
     public boolean retry(Delivery d, Duration delay) {
         return change(d, delay, false, false);
     }
 
+    @Override
     public boolean renew(Delivery d, Duration lease) {
         return change(d, lease, true, false);
     }
 
 
+    @Override
     public boolean deadLetter(Delivery d) {
         return change(d, Duration.ZERO, false, true);
     }
 
+    @Override
     public boolean fail(Delivery d, boolean skip, String reason) {
         return write(c -> JdbcQueueUpdates.MYSQL.fail(c, d, skip, reason));
     }
 
+    @Override
     public Optional<String> failure(UUID id, String group) {
         return write(c -> JdbcDeliveryQueries.MYSQL.failure(c, id, group));
     }
 
+    @Override
     public boolean redrive(UUID id, String group) {
         return write(c -> MysqlRedrive.run(c, id, group));
     }
 
+    @Override
     public long pending(String topic, String group, boolean dead) {
         return write(c -> JdbcDeliveryQueries.MYSQL.pending(c, topic, group, dead));
     }
 
+    @Override
     public RippleAdmin admin() {
         return admin;
     }
 
+    @Override
     public int purge(Instant before) {
         return coordination == null ? cleanup(before) : coordination.purge(() -> cleanup(before));
     }
@@ -329,29 +397,20 @@ public final class MysqlStorage implements StorageEngine {
         long cutoff = before.toEpochMilli();
         int total = 0;
         while (true) {
-            int removed = write(c -> update(
-                    c,
-                    "DELETE FROM ripple_history WHERE created<? AND NOT EXISTS(SELECT 1 FROM ripple_queue WHERE id=ripple_history.id) LIMIT ?",
-                    cutoff, PURGE_BATCH));
+            int removed = write(c -> update(c, PURGE_HISTORY, cutoff, PURGE_BATCH));
             total += removed;
             if (removed < PURGE_BATCH) {
                 break;
             }
         }
         while (true) {
-            int removedDedup = write(c -> update(
-                    c,
-                    "DELETE FROM ripple_consumer_dedup WHERE recorded_at<? AND NOT EXISTS(SELECT 1 FROM ripple_history WHERE id=ripple_consumer_dedup.id) LIMIT ?",
-                    cutoff, PURGE_BATCH));
+            int removedDedup = write(c -> update(c, PURGE_DEDUP, cutoff, PURGE_BATCH));
             if (removedDedup < PURGE_BATCH) {
                 break;
             }
         }
         while (true) {
-            int removedEvents = write(c -> update(
-                    c,
-                    "DELETE FROM ripple_events WHERE stamp<? AND NOT EXISTS(SELECT 1 FROM ripple_history WHERE id=ripple_events.id) LIMIT ?",
-                    cutoff, PURGE_BATCH));
+            int removedEvents = write(c -> update(c, PURGE_EVENTS, cutoff, PURGE_BATCH));
             if (removedEvents < PURGE_BATCH) {
                 break;
             }
@@ -359,6 +418,7 @@ public final class MysqlStorage implements StorageEngine {
         return total;
     }
 
+    @Override
     public List<UUID> deadLetters(String topic, String group, int limit) {
         if (limit < 1) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");

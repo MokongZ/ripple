@@ -130,10 +130,12 @@ public final class StoreContract {
         UUID following = api.sendOrderly("skip", "key", "b");
         DeliveryHandler skip =
                 new DeliveryHandler() {
+                    @Override
                     public boolean skipOnFailure() {
                         return true;
                     }
 
+                    @Override
                     public void accept(StorageEngine.Delivery d) {
                         throw new UnprocessableMessageException("invalid");
                     }

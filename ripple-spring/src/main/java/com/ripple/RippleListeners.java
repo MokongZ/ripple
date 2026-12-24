@@ -15,10 +15,12 @@ public final class RippleListeners implements SmartLifecycle {
         this.broker = broker;
     }
 
+    @Override
     public boolean isRunning() {
         return running;
     }
 
+    @Override
     public synchronized void start() {
         if (running) {
             return;
@@ -34,6 +36,7 @@ public final class RippleListeners implements SmartLifecycle {
         }
     }
 
+    @Override
     public synchronized void stop() {
         running = false;
         broker.stop();

@@ -8,10 +8,12 @@ abstract class MysqlAdmin extends JdbcAdmin {
         super("ripple_", "ripple_sub");
     }
 
+    @Override
     protected Object idParameter(UUID id) {
         return id.toString();
     }
 
+    @Override
     protected void lock(Connection c) throws SQLException {
         try (Statement s = c.createStatement();
              ResultSet rows =
@@ -33,6 +35,7 @@ abstract class MysqlAdmin extends JdbcAdmin {
         return "INSERT INTO #clients VALUES(?,?,?,?) AS incoming ON DUPLICATE KEY UPDATE stamp=incoming.stamp";
     }
 
+    @Override
     protected int resetLocked(Connection c, String topic, String group, long from)
             throws SQLException {
         String target = "ripple_queue WHERE grp=? AND topic=?";

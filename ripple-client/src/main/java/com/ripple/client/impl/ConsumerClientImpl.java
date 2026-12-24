@@ -2,6 +2,7 @@ package com.ripple.client.impl;
 
 import com.ripple.*;
 import com.ripple.api.*;
+import com.ripple.api.util.StringPool;
 import com.ripple.client.support.ConsumerClient;
 
 import java.time.Duration;
@@ -84,7 +85,7 @@ public final class ConsumerClientImpl implements ConsumerClient {
                         .offset(delivery.offset())
                         .body(record.payload())
                         .properties(properties)
-                        .tags(properties.getProperty("tag"))
+                        .tags(properties.getProperty(StringPool.HEADER_TAG))
                         .consumerTimes(delivery.attempt())
                         .receiveLater(true)
                         .build();

@@ -32,6 +32,7 @@ final class TransactionMetrics implements AutoCloseable {
         }
     }
 
+    @Override
     public void close() {
         gauges.forEach(registry::remove);
     }

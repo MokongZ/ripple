@@ -1,5 +1,7 @@
 package com.ripple;
 
+import com.ripple.api.util.StringPool;
+
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,7 +44,7 @@ record MessageFilter(Set<String> tags, Predicate<Map<String, String>> predicate,
 
     boolean matches(Message message) {
         Map<String, String> headers = message.headers();
-        String tag = headers.get("tag");
+        String tag = headers.get(StringPool.HEADER_TAG);
         return (tags.isEmpty() || (tag != null && tags.contains(tag))) && predicate.test(headers);
     }
 

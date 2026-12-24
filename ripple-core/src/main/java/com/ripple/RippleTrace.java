@@ -1,5 +1,7 @@
 package com.ripple;
 
+import com.ripple.api.util.StringPool;
+
 import java.util.Optional;
 import java.util.function.Consumer;
 
@@ -16,15 +18,16 @@ public final class RippleTrace {
 
     static Message inherit(Message message) {
         String trace = CURRENT.get();
-        if (trace == null || message.headers().containsKey("traceId")) {
+        if (trace == null || message.headers().containsKey(StringPool.HEADER_TRACE_ID)) {
             return message;
         }
-        return message.header("traceId", trace);
+        return message.header(StringPool.HEADER_TRACE_ID, trace);
     }
 
     static void invoke(StorageEngine.Delivery delivery, Consumer<StorageEngine.Delivery> handler) {
         String previous = CURRENT.get();
-        CURRENT.set(delivery.message().headers().getOrDefault("traceId", delivery.id().toString()));
+        CURRENT.set(delivery.message().headers().getOrDefault(
+                StringPool.HEADER_TRACE_ID, delivery.id().toString()));
         try {
             handler.accept(delivery);
         } finally {

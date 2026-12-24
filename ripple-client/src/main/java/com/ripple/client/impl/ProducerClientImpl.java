@@ -4,6 +4,8 @@ import com.ripple.*;
 import com.ripple.api.*;
 import com.ripple.client.support.ProducerClient;
 
+import com.ripple.api.util.StringPool;
+
 import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
@@ -29,7 +31,7 @@ public final class ProducerClientImpl implements ProducerClient {
             }
         }
         if (msg.getTags() != null) {
-            record = record.header("tag", msg.getTags());
+            record = record.header(StringPool.HEADER_TAG, msg.getTags());
         }
         UUID id = broker.send(record);
         return new SendResult(true, id.toString());

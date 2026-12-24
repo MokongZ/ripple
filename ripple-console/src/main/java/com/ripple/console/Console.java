@@ -8,6 +8,7 @@ import com.ripple.MessageTransactions;
 import com.ripple.RippleAdmin;
 import com.ripple.StorageEngine;
 import com.ripple.StorageProvider;
+import com.ripple.api.util.StringPool;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
@@ -159,7 +160,7 @@ public final class Console implements AutoCloseable {
     }
 
     static String batchConfirmation(String topic, String group, int count) {
-        String raw = topic + "\0" + group + "\0" + count;
+        String raw = topic + StringPool.NUL + group + StringPool.NUL + count;
         return Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(raw.getBytes(StandardCharsets.UTF_8));
     }
@@ -256,7 +257,7 @@ public final class Console implements AutoCloseable {
         return switch (params.getOrDefault("field", "")) {
             case "" -> admin.metadata(topic, from, 25);
             case "businessKey" -> admin.byBusinessKey(topic, required(params, "value"), from, 25);
-            case "traceId" -> admin.byTraceId(topic, required(params, "value"), from, 25);
+            case StringPool.HEADER_TRACE_ID -> admin.byTraceId(topic, required(params, "value"), from, 25);
             default -> throw new IllegalArgumentException("Unsupported search field");
         };
     }
@@ -264,7 +265,7 @@ public final class Console implements AutoCloseable {
     private Map<String, String> metadata(RippleAdmin.Metadata entry) {
         return Map.of("id", entry.id().toString(), "topic", entry.topic(),
                 "offset", Long.toString(entry.offset()), "created", entry.created().toString(),
-                "traceId", entry.traceId());
+                StringPool.HEADER_TRACE_ID, entry.traceId());
     }
 
     private static Map<String, String> query(String raw) {
@@ -298,6 +299,7 @@ public final class Console implements AutoCloseable {
         request.getResponseBody().write(bytes);
     }
 
+    @Override
     public void close() {
         server.stop(1);
         workers.shutdownNow();
@@ -305,9 +307,9 @@ public final class Console implements AutoCloseable {
 
     public static void main(String[] args) throws IOException {
         Map<String, String> env = System.getenv();
-        String type = env.getOrDefault("RIPPLE_CONSOLE_STORAGE", "postgresql");
+        String type = env.getOrDefault("RIPPLE_CONSOLE_STORAGE", StringPool.STORAGE_POSTGRESQL);
         StorageEngine store;
-        if ("file".equals(type)) {
+        if (StringPool.STORAGE_FILE.equals(type)) {
             store = FileStorage.openExisting(Path.of(required(env, "RIPPLE_CONSOLE_FILE")));
         } else {
             StorageProvider provider = StorageProvider.select(type);

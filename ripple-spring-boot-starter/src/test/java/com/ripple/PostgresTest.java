@@ -649,10 +649,12 @@ class PostgresTest {
         });
         runner.withPropertyValues("ripple.transaction.poll-millis=20", "ripple.transaction.retry-millis=50")
                 .withBean(TransactionChecker.class, () -> new TransactionChecker() {
+                    @Override
                     public String topic() {
                         return "half-recover";
                     }
 
+                    @Override
                     public Decision check(MessageTransactions.Check check) {
                         return switch (check.attempt()) {
                             case 1 -> throw new IllegalStateException("Temporary outage");

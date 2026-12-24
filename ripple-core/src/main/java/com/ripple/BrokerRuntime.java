@@ -165,6 +165,7 @@ final class BrokerRuntime {
             clients.remove(id);
         }
 
+        @Override
         public void close() {
             quiesce();
             pool.drain(System.nanoTime() + timing.shutdownTimeout().toNanos());

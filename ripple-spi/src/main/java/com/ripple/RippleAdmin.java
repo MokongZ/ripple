@@ -1,5 +1,7 @@
 package com.ripple;
 
+import com.ripple.api.util.StringPool;
+
 import java.time.Instant;
 import java.util.*;
 
@@ -8,7 +10,8 @@ public interface RippleAdmin {
         if (instance.isBlank() || group.isBlank()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Missing broadcast identity");
         }
-        return "@broadcast:" + group.length() + ":" + group + ":" + instance;
+        return StringPool.BROADCAST_PREFIX + group.length() + StringPool.COLON + group
+                + StringPool.COLON + instance;
     }
 
     void createTopic(String topic);
@@ -30,7 +33,8 @@ public interface RippleAdmin {
     record Metadata(long offset, UUID id, String topic, Instant created, String traceId) {
         private static Metadata from(Entry entry) {
             return new Metadata(entry.offset(), entry.id(), entry.message().topic(), entry.created(),
-                    entry.message().headers().getOrDefault("traceId", entry.id().toString()));
+                    entry.message().headers().getOrDefault(
+                            StringPool.HEADER_TRACE_ID, entry.id().toString()));
         }
     }
 

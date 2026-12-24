@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong;
 record JdbcReplies(JdbcAdmin admin, String table, AtomicLong lastSweep) implements ReplyStore {
     private static final long SWEEP_INTERVAL_NANOS = 5_000_000_000L;
 
+    @Override
     public void reserve(UUID id, long expires) {
         long now = System.nanoTime();
         long previous = lastSweep.get();
@@ -22,12 +23,14 @@ record JdbcReplies(JdbcAdmin admin, String table, AtomicLong lastSweep) implemen
         });
     }
 
+    @Override
     public boolean respond(UUID id, String body) {
         return admin.transaction(c -> admin.update(c,
                 "UPDATE " + table + " SET body=? WHERE id=? AND body IS NULL AND expires>?",
                 body, id.toString(), System.currentTimeMillis()) == 1);
     }
 
+    @Override
     public Optional<String> read(UUID id) {
         return admin.transaction(c -> {
             try (PreparedStatement query = c.prepareStatement(
@@ -41,6 +44,7 @@ record JdbcReplies(JdbcAdmin admin, String table, AtomicLong lastSweep) implemen
         });
     }
 
+    @Override
     public void release(UUID id) {
         admin.transaction(c -> admin.update(c, "DELETE FROM " + table + " WHERE id=?", id.toString()));
     }

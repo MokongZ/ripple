@@ -1,5 +1,7 @@
 package com.ripple.benchmark;
 
+import com.ripple.api.util.StringPool;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -37,7 +39,7 @@ public record BenchmarkConfig(
             }
         }
         return new BenchmarkConfig(
-                read(flags, "storage", "RIPPLE_BENCH_STORAGE", "file"),
+                read(flags, "storage", "RIPPLE_BENCH_STORAGE", StringPool.STORAGE_FILE),
                 read(flags, "url", "RIPPLE_BENCH_URL", ""),
                 read(flags, "user", "RIPPLE_BENCH_USER", "ripple"),
                 read(flags, "password", "RIPPLE_BENCH_PASSWORD", ""),

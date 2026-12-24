@@ -1,5 +1,7 @@
 package com.ripple;
 
+import com.ripple.api.util.StringPool;
+
 import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Meter;
@@ -21,7 +23,7 @@ import java.util.concurrent.TimeUnit;
 public class RippleMetricsConfiguration {
     record GroupLabel(String group, String mode) {
         static GroupLabel of(String name) {
-            String prefix = "@broadcast:";
+            String prefix = StringPool.BROADCAST_PREFIX;
             if (!name.startsWith(prefix)) {
                 return new GroupLabel(name, name.isEmpty() ? "none" : "cluster");
             }
@@ -75,15 +77,15 @@ public class RippleMetricsConfiguration {
                         .record(event.elapsedNanos(), TimeUnit.NANOSECONDS);
             }
             switch (event.action()) {
-                case "ACK",
-                     "SKIP",
-                     "SKIP_ERROR",
-                     "DEAD",
-                     "RETRY",
-                     "LEASE_LOST",
-                     "ACK_ERROR",
-                     "DEAD_ERROR",
-                     "RETRY_ERROR" -> registry.timer("ripple.delivery", tags)
+                case StringPool.ACTION_ACK,
+                     StringPool.ACTION_SKIP,
+                     StringPool.ACTION_SKIP_ERROR,
+                     StringPool.ACTION_DEAD,
+                     StringPool.ACTION_RETRY,
+                     StringPool.ACTION_LEASE_LOST,
+                     StringPool.ACTION_ACK_ERROR,
+                     StringPool.ACTION_DEAD_ERROR,
+                     StringPool.ACTION_RETRY_ERROR -> registry.timer("ripple.delivery", tags)
                         .record(event.elapsedNanos(), TimeUnit.NANOSECONDS);
             }
         };

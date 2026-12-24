@@ -8,16 +8,19 @@ abstract class PostgresAdmin extends JdbcAdmin {
         super("ripple.", "ripple.subscription");
     }
 
+    @Override
     protected Object idParameter(UUID id) {
         return id;
     }
 
+    @Override
     protected void lock(Connection c) throws SQLException {
         update(
                 c,
                 "LOCK TABLE ripple.subscription,ripple.message,ripple.delivery IN SHARE ROW EXCLUSIVE MODE");
     }
 
+    @Override
     protected int resetLocked(Connection c, String topic, String group, long from)
             throws SQLException {
         String target =

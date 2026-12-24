@@ -12,6 +12,7 @@ public final class FileStorage implements StorageEngine {
     private final int compressionThreshold;
     private final String url;
     private final RippleAdmin admin = new FileAdmin() {
+        @Override
         protected <T> T transaction(Work<T> work) {
             return write(work::run);
         }
@@ -106,37 +107,73 @@ public final class FileStorage implements StorageEngine {
 
     /** 新库直接建最终表结构；旧库会由后续迁移补齐缺失列。 */
     private static void initialSchema(Connection c) throws SQLException {
-        update(c, "CREATE TABLE IF NOT EXISTS sub(topic TEXT,grp TEXT,PRIMARY KEY(topic,grp))");
-        update(
-                c,
-                """
-                        CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                          id TEXT,topic TEXT,grp TEXT,body TEXT,ordering TEXT,due INTEGER,
-                          available INTEGER,lease TEXT,attempts INTEGER DEFAULT 0,dead INTEGER DEFAULT 0,
-                          skipped INTEGER NOT NULL DEFAULT 0,failure_type TEXT,
-                          UNIQUE(id,grp))
-                        """);
-        update(c, "CREATE INDEX IF NOT EXISTS q_ready ON queue(topic,grp,ordering,seq)");
-        update(
-                c,
-                "CREATE TABLE IF NOT EXISTS catalog(topic TEXT PRIMARY KEY,policy TEXT NOT NULL DEFAULT 'FULL')");
-        update(
-                c,
-                "CREATE TABLE IF NOT EXISTS clients(topic TEXT,grp TEXT,instance TEXT,stamp BIGINT,PRIMARY KEY(topic,grp,instance))");
-        update(
-                c,
-                "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT,grp TEXT,action TEXT,worker TEXT,stamp BIGINT)");
+        update(c, "CREATE TABLE IF NOT EXISTS sub(topic TEXT, grp TEXT, PRIMARY KEY(topic, grp))");
+        update(c, """
+                CREATE TABLE IF NOT EXISTS queue (
+                    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id           TEXT,
+                    topic        TEXT,
+                    grp          TEXT,
+                    body         TEXT,
+                    ordering     TEXT,
+                    due          INTEGER,
+                    available    INTEGER,
+                    lease        TEXT,
+                    attempts     INTEGER DEFAULT 0,
+                    dead         INTEGER DEFAULT 0,
+                    skipped      INTEGER NOT NULL DEFAULT 0,
+                    failure_type TEXT,
+                    UNIQUE (id, grp)
+                )
+                """);
+        update(c, "CREATE INDEX IF NOT EXISTS q_ready ON queue(topic, grp, ordering, seq)");
+        update(c, "CREATE TABLE IF NOT EXISTS catalog(topic TEXT PRIMARY KEY, policy TEXT NOT NULL DEFAULT 'FULL')");
+        update(c, """
+                CREATE TABLE IF NOT EXISTS clients (
+                    topic    TEXT,
+                    grp      TEXT,
+                    instance TEXT,
+                    stamp    BIGINT,
+                    PRIMARY KEY (topic, grp, instance)
+                )
+                """);
+        update(c, """
+                CREATE TABLE IF NOT EXISTS events (
+                    seq    INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id     TEXT,
+                    grp    TEXT,
+                    action TEXT,
+                    worker TEXT,
+                    stamp  BIGINT
+                )
+                """);
         update(c, "CREATE INDEX IF NOT EXISTS events_id ON events(id)");
-        update(
-                c,
-                "CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,topic TEXT,body TEXT,ordering TEXT,due INTEGER,sender TEXT,created BIGINT,headers TEXT)");
-        update(
-                c,
-                "CREATE VIEW IF NOT EXISTS outstanding AS SELECT q.id,q.topic,h.seq,q.grp,q.dead FROM queue q JOIN history h ON q.id=h.id");
+        update(c, """
+                CREATE TABLE IF NOT EXISTS history (
+                    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id       TEXT UNIQUE,
+                    topic    TEXT,
+                    body     TEXT,
+                    ordering TEXT,
+                    due      INTEGER,
+                    sender   TEXT,
+                    created  BIGINT,
+                    headers  TEXT
+                )
+                """);
+        update(c, """
+                CREATE VIEW IF NOT EXISTS outstanding AS
+                SELECT q.id, q.topic, h.seq, q.grp, q.dead
+                FROM queue q
+                JOIN history h ON q.id = h.id
+                """);
         update(c, "INSERT OR IGNORE INTO catalog(topic) SELECT DISTINCT topic FROM sub");
-        update(
-                c,
-                "INSERT OR IGNORE INTO history(id,topic,body,ordering,due,created) SELECT id,topic,body,ordering,due,0 FROM queue ORDER BY seq");
+        update(c, """
+                INSERT OR IGNORE INTO history (id, topic, body, ordering, due, created)
+                SELECT id, topic, body, ordering, due, 0
+                FROM queue
+                ORDER BY seq
+                """);
     }
 
     /** 0.1 及更早版本创建的 queue 表没有这两个列。 */
@@ -188,6 +225,7 @@ public final class FileStorage implements StorageEngine {
         }
     }
 
+    @Override
     public void subscribe(String topic, String group) {
         subscribe(topic, group, "");
     }
@@ -216,22 +254,27 @@ public final class FileStorage implements StorageEngine {
         });
     }
 
+    @Override
     public MessageTransactions transactions() {
         return new JdbcTransactions("message_tx", true, compressionThreshold) {
+            @Override
             <T> T transaction(Work<T> work) {
                 return write(work::run);
             }
 
+            @Override
             UUID publish(Connection c, Message message) throws SQLException {
                 return append(c, message);
             }
         };
     }
 
+    @Override
     public UUID append(Message m) {
         return write(c -> append(c, m));
     }
 
+    @Override
     public List<UUID> appendBatch(List<Message> messages) {
         return write(c -> {
             List<UUID> ids = new ArrayList<>();
@@ -242,6 +285,7 @@ public final class FileStorage implements StorageEngine {
         });
     }
 
+    @Override
     public boolean cancel(UUID id, String group) {
         return write(c ->
                 update(
@@ -252,6 +296,7 @@ public final class FileStorage implements StorageEngine {
                 == 1);
     }
 
+    @Override
     public boolean reschedule(UUID id, String group, Instant due) {
         return write(c ->
                 update(
@@ -305,6 +350,7 @@ public final class FileStorage implements StorageEngine {
         return id;
     }
 
+    @Override
     public Optional<Delivery> claim(String topic, String group, Duration lease) {
         return claimBatch(topic, group, lease, 1).stream().findFirst();
     }
@@ -332,6 +378,7 @@ public final class FileStorage implements StorageEngine {
         });
     }
 
+    @Override
     public boolean ack(Delivery d) {
         return write(c -> JdbcQueueUpdates.FILE.ack(c, d));
     }
@@ -343,6 +390,7 @@ public final class FileStorage implements StorageEngine {
         return write(c -> JdbcQueueUpdates.FILE.change(c, d, delay, renew, dead));
     }
 
+    @Override
     public boolean retry(Delivery d, Duration delay) {
         return change(d, delay, false, false);
     }
@@ -351,22 +399,27 @@ public final class FileStorage implements StorageEngine {
         T run(Connection c) throws SQLException;
     }
 
+    @Override
     public boolean renew(Delivery d, Duration lease) {
         return change(d, lease, true, false);
     }
 
+    @Override
     public boolean deadLetter(Delivery d) {
         return change(d, Duration.ZERO, false, true);
     }
 
+    @Override
     public boolean fail(Delivery d, boolean skip, String reason) {
         return write(c -> JdbcQueueUpdates.FILE.fail(c, d, skip, reason));
     }
 
+    @Override
     public Optional<String> failure(UUID id, String group) {
         return write(c -> JdbcDeliveryQueries.FILE.failure(c, id, group));
     }
 
+    @Override
     public boolean redrive(UUID id, String group) {
         return write(c -> update(c, """
                 UPDATE queue SET dead=0,skipped=0,failure_type=NULL,attempts=0,available=0
@@ -376,14 +429,17 @@ public final class FileStorage implements StorageEngine {
                 """, id.toString(), group, System.currentTimeMillis()) == 1);
     }
 
+    @Override
     public long pending(String topic, String group, boolean dead) {
         return write(c -> JdbcDeliveryQueries.FILE.pending(c, topic, group, dead));
     }
 
+    @Override
     public RippleAdmin admin() {
         return admin;
     }
 
+    @Override
     public int purge(Instant before) {
         return write(c -> {
             int n =
@@ -399,6 +455,7 @@ public final class FileStorage implements StorageEngine {
         });
     }
 
+    @Override
     public List<UUID> deadLetters(String topic, String group, int limit) {
         if (limit < 1) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");

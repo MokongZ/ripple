@@ -22,14 +22,17 @@ record ListenerHandler(RippleListener annotation, DefaultBroker broker, Delivery
         return filter.contract();
     }
 
+    @Override
     public boolean acknowledges() {
         return tx != null;
     }
 
+    @Override
     public boolean skipOnFailure() {
         return annotation.failurePolicy() == RippleListener.FailurePolicy.SKIP;
     }
 
+    @Override
     public void accept(StorageEngine.Delivery d) {
         if (tx == null) {
             invoke(d);

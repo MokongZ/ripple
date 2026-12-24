@@ -116,10 +116,12 @@ class ObservabilityTest {
             RippleTemplate template = ctx.getBean(RippleTemplate.class);
             template.prepare(new Message("payments", "check"), Duration.ofMillis(1));
             TransactionChecker checker = new TransactionChecker() {
+                @Override
                 public String topic() {
                     return "payments";
                 }
 
+                @Override
                 public Decision check(MessageTransactions.Check check) {
                     return Decision.UNKNOWN;
                 }

@@ -12,6 +12,7 @@ import com.ripple.StorageEngine;
 import com.ripple.StorageEngine.Delivery;
 import com.ripple.StorageProvider;
 import com.ripple.api.GroupType;
+import com.ripple.api.util.StringPool;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
@@ -56,7 +57,7 @@ public final class RippleBenchmark {
 
     public List<LatencyStats> run() throws Exception {
         int baselineThreads = ManagementFactory.getThreadMXBean().getThreadCount();
-        if ("file".equals(config.storage())) {
+        if (StringPool.STORAGE_FILE.equals(config.storage())) {
             Files.createFile(Path.of(config.file()));
         }
         try (HikariDataSource dataSource = openDataSource()) {
@@ -124,7 +125,7 @@ public final class RippleBenchmark {
     }
 
     private HikariDataSource openDataSource() {
-        if ("file".equals(config.storage())) {
+        if (StringPool.STORAGE_FILE.equals(config.storage())) {
             return null;
         }
         HikariConfig hikari = new HikariConfig();
@@ -138,7 +139,7 @@ public final class RippleBenchmark {
 
     private StorageEngine openStorage(HikariDataSource dataSource) {
         StorageProvider provider = StorageProvider.select(config.storage());
-        Path file = "file".equals(config.storage()) ? Path.of(config.file()) : null;
+        Path file = StringPool.STORAGE_FILE.equals(config.storage()) ? Path.of(config.file()) : null;
         return provider.open(() -> dataSource, file);
     }
 

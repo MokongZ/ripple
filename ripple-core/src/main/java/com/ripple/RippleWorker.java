@@ -1,5 +1,7 @@
 package com.ripple;
 
+import com.ripple.api.util.StringPool;
+
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
@@ -152,12 +154,12 @@ public record RippleWorker(
                                             + group
                                             + " "
                                             + d.id());
-                                    report(d, "TIMEOUT", start, null);
+                                    report(d, StringPool.ACTION_TIMEOUT, start, null);
                                 },
                                 lease.toMillis(),
                                 TimeUnit.MILLISECONDS);
             }
-            report(d, "START", start, null);
+            report(d, StringPool.ACTION_START, start, null);
             RuntimeException error = null;
             try {
                 RippleTrace.invoke(d, handler);
@@ -169,17 +171,20 @@ public record RippleWorker(
                     error instanceof UnprocessableMessageException || d.attempt() > maxRetries;
             String action =
                     error == null
-                            ? "ACK"
+                            ? StringPool.ACTION_ACK
                             : !terminal
-                            ? "RETRY"
-                            : options != null && options.skipOnFailure() ? "SKIP" : "DEAD";
+                            ? StringPool.ACTION_RETRY
+                            : options != null && options.skipOnFailure()
+                            ? StringPool.ACTION_SKIP
+                            : StringPool.ACTION_DEAD;
             boolean accepted;
             try {
                 accepted =
                         switch (action) {
-                            case "ACK" -> (options != null && options.acknowledges()) || storage.ack(d);
-                            case "DEAD", "SKIP" -> storage.fail(
-                                    d, action.equals("SKIP"), error.getClass().getName());
+                            case StringPool.ACTION_ACK ->
+                                    (options != null && options.acknowledges()) || storage.ack(d);
+                            case StringPool.ACTION_DEAD, StringPool.ACTION_SKIP -> storage.fail(
+                                    d, action.equals(StringPool.ACTION_SKIP), error.getClass().getName());
                             default -> storage.retry(
                                     d,
                                     policy.delay(
@@ -192,7 +197,7 @@ public record RippleWorker(
                 done.set(true);
             }
             if (!accepted) {
-                report(d, "LEASE_LOST", start, error);
+                report(d, StringPool.ACTION_LEASE_LOST, start, error);
                 throw new RippleException(RippleFailure.Code.DELIVERY, action + " lease expired for " + d.id(), error);
             }
             if (error != null) {
@@ -218,6 +223,7 @@ public record RippleWorker(
         trace(d, action);
     }
 
+    @Override
     public void run() {
         run(new Semaphore(0));
     }

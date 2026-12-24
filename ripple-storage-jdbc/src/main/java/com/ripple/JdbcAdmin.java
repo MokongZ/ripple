@@ -1,5 +1,7 @@
 package com.ripple;
 
+import com.ripple.api.util.StringPool;
+
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.*;
@@ -66,6 +68,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
         return "INSERT INTO #clients VALUES(?,?,?,?) ON CONFLICT(topic,grp,instance) DO UPDATE SET stamp=excluded.stamp";
     }
 
+    @Override
     public void createTopic(String topic) {
         if (topic.isBlank()) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Invalid argument");
@@ -73,6 +76,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
         transaction(c -> update(c, createTopicSql(), topic));
     }
 
+    @Override
     public void rule(String topic, Rule rule) {
         if (transaction(
                 c ->
@@ -86,6 +90,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
         }
     }
 
+    @Override
     public List<Topic> topics() {
         return list(
                 """
@@ -101,6 +106,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
                                 Rule.valueOf(r.getString(5))));
     }
 
+    @Override
     public List<Group> groups(String topic) {
         return list(
                 """
@@ -112,6 +118,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
                 topic);
     }
 
+    @Override
     public boolean deleteGroup(String topic, String group) {
         return transaction(c -> {
             lock(c);
@@ -130,6 +137,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
         });
     }
 
+    @Override
     public boolean deleteTopic(String topic) {
         return transaction(c -> {
             lock(c);
@@ -184,7 +192,8 @@ public abstract class JdbcAdmin implements RippleAdmin {
         UUID id = UUID.fromString(row.getString("id"));
         return new Metadata(row.getLong("seq"), id, row.getString("topic"),
                 Instant.ofEpochMilli(row.getLong("created")),
-                Message.decode(row.getString("trace_header")).getOrDefault("traceId", id.toString()));
+                Message.decode(row.getString("trace_header"))
+                        .getOrDefault(StringPool.HEADER_TRACE_ID, id.toString()));
     }
 
     @Override
@@ -205,6 +214,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
         }
     }
 
+    @Override
     public List<Entry> messages(String topic, long from, int limit) {
         validateLimit(limit);
         return list(
@@ -215,6 +225,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
                 limit);
     }
 
+    @Override
     public Optional<Entry> find(UUID id) {
         return list("SELECT * FROM #history WHERE id=?", this::entry, idParameter(id)).stream()
                 .findFirst();
@@ -227,17 +238,18 @@ public abstract class JdbcAdmin implements RippleAdmin {
 
     @Override
     public List<Metadata> byBusinessKey(String topic, String key, long from, int limit) {
-        return search(topic, "ripple.businessKey", key, from, limit);
+        return search(topic, StringPool.HEADER_BUSINESS_KEY, key, from, limit);
     }
 
     @Override
     public List<Metadata> byTraceId(String topic, String traceId, long from, int limit) {
-        return search(topic, "traceId", traceId, from, limit);
+        return search(topic, StringPool.HEADER_TRACE_ID, traceId, from, limit);
     }
 
     private List<Metadata> search(String topic, String name, String value, long from, int limit) {
         validateLimit(limit);
-        String needle = "&" + name + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8) + "&";
+        String needle = StringPool.AMPERSAND + name + StringPool.EQUALS
+                + URLEncoder.encode(value, StandardCharsets.UTF_8) + StringPool.AMPERSAND;
         String match = switch (prefix) {
             case "ripple." -> "strpos('&'||headers||'&',?)>0";
             case "ripple_" -> "LOCATE(BINARY ?,CONCAT('&',headers,'&'))>0";
@@ -245,7 +257,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
         };
         String base = metadataQuery() + " WHERE topic=? AND seq>=? AND ";
         String order = " ORDER BY seq LIMIT ?";
-        if (name.equals("traceId") && value.length() == 36) {
+        if (name.equals(StringPool.HEADER_TRACE_ID) && value.length() == 36) {
             UUID fallback = null;
             try {
                 fallback = UUID.fromString(value);
@@ -267,6 +279,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
         return resetFrom(topic, group, 0, Objects.requireNonNull(time));
     }
 
+    @Override
     public int resetTopic(String topic, long from) {
         if (from < 0) {
             throw new RippleArgumentException(RippleFailure.Code.INVALID_ARGUMENT, "Negative offset");
@@ -291,6 +304,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
         });
     }
 
+    @Override
     public int reset(String topic, String group, long from) {
         return resetFrom(topic, group, from, null);
     }
@@ -329,6 +343,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
         });
     }
 
+    @Override
     public List<Trace> trace(UUID id) {
         return list(
                 "SELECT grp,action,worker,stamp FROM #events WHERE id=? ORDER BY seq",
@@ -341,6 +356,7 @@ public abstract class JdbcAdmin implements RippleAdmin {
                 id.toString());
     }
 
+    @Override
     public void record(StorageEngine.Delivery d, String action) {
         transaction(c ->
                 update(
@@ -353,11 +369,13 @@ public abstract class JdbcAdmin implements RippleAdmin {
                         System.currentTimeMillis()));
     }
 
+    @Override
     public void heartbeat(String topic, String group, String instance) {
         transaction(
                 c -> update(c, heartbeatSql(), topic, group, instance, System.currentTimeMillis()));
     }
 
+    @Override
     public List<Client> clients(Instant since) {
         return list(
                 "SELECT * FROM #clients WHERE stamp>=?",

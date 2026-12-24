@@ -79,6 +79,7 @@ final class ProducerDispatch implements AutoCloseable {
                 || (state == null && (sql.getErrorCode() == 5 || sql.getErrorCode() == 6));
     }
 
+    @Override
     public void close() {
         if (pool != null) {
             pool.shutdown();

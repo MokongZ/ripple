@@ -41,6 +41,7 @@ final class TransactionRecovery implements SmartLifecycle {
         }
     }
 
+    @Override
     public synchronized void start() {
         if (executor != null || checkers.isEmpty()) {
             return;
@@ -72,6 +73,7 @@ final class TransactionRecovery implements SmartLifecycle {
         }
     }
 
+    @Override
     public synchronized void stop() {
         if (executor != null) {
             executor.shutdownNow();
@@ -79,6 +81,7 @@ final class TransactionRecovery implements SmartLifecycle {
         }
     }
 
+    @Override
     public boolean isRunning() {
         return executor != null;
     }

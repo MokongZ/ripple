@@ -8,14 +8,17 @@ abstract class FileAdmin extends JdbcAdmin {
         super("", "sub");
     }
 
+    @Override
     protected Object idParameter(UUID id) {
         return id.toString();
     }
 
+    @Override
     protected void lock(Connection c) throws SQLException {
         // FileStorage already holds BEGIN IMMEDIATE.
     }
 
+    @Override
     protected int resetLocked(Connection c, String topic, String group, long from)
             throws SQLException {
         String target = "queue WHERE grp=? AND topic=?";

@@ -2,6 +2,7 @@ package com.ripple;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.ripple.api.util.StringPool;
 
 import java.util.Map;
 
@@ -27,10 +28,10 @@ record DeliveryChecks(RippleJson json, DefaultBroker broker) {
 
     boolean advance(StorageEngine.Delivery d) {
         Map<String, String> headers = d.message().headers();
-        String stream = headers.get("ripple.stream");
+        String stream = headers.get(StringPool.HEADER_STREAM);
         long number;
         try {
-            number = Long.parseLong(headers.get("ripple.sequence"));
+            number = Long.parseLong(headers.get(StringPool.HEADER_SEQUENCE));
         } catch (NumberFormatException e) {
             throw new UnprocessableMessageException("Missing sequence");
         }

@@ -5,6 +5,7 @@ import com.ripple.Message;
 import com.ripple.RippleTemplate;
 import com.ripple.StorageEngine;
 import com.ripple.api.GroupType;
+import com.ripple.api.util.StringPool;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
 
@@ -275,7 +276,7 @@ final class SoakRunner {
     }
 
     private void verifyJdbcTablesEmpty() throws Exception {
-        String[] tables = "postgresql".equals(config.storage())
+        String[] tables = StringPool.STORAGE_POSTGRESQL.equals(config.storage())
                 ? new String[]{"ripple.message", "ripple.delivery", "ripple.events",
                         "ripple.consumer_dedup", "ripple.replies"}
                 : new String[]{"ripple_history", "ripple_queue", "ripple_events",

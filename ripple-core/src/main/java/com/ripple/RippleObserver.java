@@ -1,5 +1,7 @@
 package com.ripple;
 
+import com.ripple.api.util.StringPool;
+
 import java.util.UUID;
 
 /** Hooks run on broker threads. Implementations should not block. */
@@ -22,7 +24,8 @@ public interface RippleObserver {
                             message.topic(),
                             group,
                             id,
-                            message.headers().getOrDefault("traceId", id == null ? null : id.toString()),
+                            message.headers().getOrDefault(
+                                    StringPool.HEADER_TRACE_ID, id == null ? null : id.toString()),
                             attempt,
                             System.nanoTime() - start,
                             error == null ? null : error.getClass().getName()));

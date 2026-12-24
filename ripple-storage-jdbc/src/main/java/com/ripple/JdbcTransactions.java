@@ -40,6 +40,7 @@ abstract class JdbcTransactions implements MessageTransactions {
         return Math.addExact(System.currentTimeMillis(), delay.toMillis());
     }
 
+    @Override
     public UUID prepare(Message message, Duration checkAfter) {
         UUID id = UUID.randomUUID();
         return transaction(c -> {
@@ -143,6 +144,7 @@ abstract class JdbcTransactions implements MessageTransactions {
                 published == null ? null : UUID.fromString(published), row.getInt("checks"));
     }
 
+    @Override
     public Status status(UUID id) {
         return transaction(c -> {
             try (PreparedStatement s = c.prepareStatement(
@@ -167,6 +169,7 @@ abstract class JdbcTransactions implements MessageTransactions {
     void signalPublication() {
     }
 
+    @Override
     public Status resolve(UUID id, State decision, Check check) {
         Objects.requireNonNull(decision);
         if (decision == State.PREPARED || (check != null && !check.transactionId().equals(id))) {
@@ -211,10 +214,12 @@ abstract class JdbcTransactions implements MessageTransactions {
         return result.status();
     }
 
+    @Override
     public Optional<Check> claimCheck(String topic, Duration retryAfter) {
         return claimCheck(topic, retryAfter, 0);
     }
 
+    @Override
     public Optional<Check> claimCheck(String topic, Duration retryAfter, int maxChecks) {
         return transaction(c -> {
             if (maxChecks < 0) {
