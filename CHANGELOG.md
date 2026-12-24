@@ -4,6 +4,14 @@ All notable changes to **RippleMQ** are documented in this file.
 
 ## [0.3.0-SNAPSHOT] - Unreleased
 
+### Added
+- Startup schema preflight verification (`ripple.storage.verify-schema`, enabled by default) for PostgreSQL and MySQL, failing fast with exact missing tables, columns, views, functions, or indexes and migration script hints.
+- GitHub Packages publishing workflow (`.github/workflows/release.yml`) and Maven publication metadata (`developers`, `distributionManagement`).
+- Batch dead-letter redrive endpoint (`POST /api/redrive-batch` with `X-Confirm-Batch` guard) and multi-select UI controls in `ripple-console`.
+
+### Fixed
+- Fixed `.github/workflows/ci.yml` branch trigger from `main` to `master`.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

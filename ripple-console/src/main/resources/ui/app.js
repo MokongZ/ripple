@@ -2,6 +2,7 @@
 const el = id => document.getElementById(id);
 let search = {};
 let token = "", writable = false, topics = [], pages = ["0"], nextOffset, revision = 0;
+let activeDeadGroup = "", selectedDead = new Set();
 const date = value => new Date(value).toLocaleString("zh-CN", {hour12:false});
 function logout() {
     el("transactions").replaceChildren();
@@ -10,6 +11,8 @@ function logout() {
     writable = false;
     topics = [];
     search = {};
+    activeDeadGroup = "";
+    selectedDead.clear();
     el("filter").reset();
     pages = ["0"];
     el("detail").close();
@@ -17,6 +20,8 @@ function logout() {
         el(id).replaceChildren();
     }
     el("uuid").value = "";
+    el("deadSummary").hidden = true;
+    el("redriveSelected").hidden = true;
     el("dashboard").hidden = el("exit").hidden = el("notice").hidden = true;
     el("login").hidden = false;
     el("mode").textContent = "本机连接";
@@ -34,9 +39,9 @@ function run(action) {
         }
     };
 }
-async function api(path, params = {}, confirmId) {
+async function api(path, params = {}, confirmId, confirmHeader = "X-Confirm-Id") {
     const headers = {Authorization:"Bearer " + token};
-    if (confirmId) headers["X-Confirm-Id"] = confirmId;
+    if (confirmId) headers[confirmHeader] = confirmId;
     const response = await fetch("/api/" + path + "?" + new URLSearchParams(params),
         {headers, method:confirmId ? "POST" : "GET", cache:"no-store"});
     if (response.status === 401) logout();
@@ -64,7 +69,7 @@ function table(id, columns, rows) {
     const head = grid.createTHead().insertRow();
     for (const label of columns) {
         const th = document.createElement("th");
-        th.textContent = label;
+        th.append(label);
         head.append(th);
     }
     const body = grid.createTBody();
@@ -83,24 +88,78 @@ async function details(id) {
     el("detail").showModal();
 }
 const link = id => button(id, () => details(id));
-async function deadLetters(group) {
+function updateBatchButton() {
+    const btn = el("redriveSelected");
+    btn.hidden = !writable || selectedDead.size === 0;
+    btn.textContent = "批量重投所选 (" + selectedDead.size + ")";
+}
+async function deadLetters(group, keepSummary = false) {
     const topic = el("topic").value;
     const current = ++revision;
     const ids = await api("dead", {topic,group});
     if (current !== revision) return;
+    activeDeadGroup = group;
+    selectedDead.clear();
+    if (!keepSummary) el("deadSummary").hidden = true;
     el("deadTitle").textContent = group + " · 死信（最多 100 条）";
-    table("dead", ["消息 ID","操作"], ids.map(id => [link(id), writable ? button("重投", async () => {
-        if (!confirm("确认将 " + id + " 重新投递至 " + group + "？")) return;
-        await api("redrive", {id,group}, id);
-        await loadTopic();
-        await deadLetters(group);
-    }, true) : "只读"]));
+    const selectAll = document.createElement("input");
+    selectAll.type = "checkbox";
+    selectAll.ariaLabel = "全选";
+    selectAll.disabled = !writable || !ids.length;
+    const boxes = [];
+    selectAll.onchange = () => {
+        selectedDead.clear();
+        for (const box of boxes) {
+            box.checked = selectAll.checked;
+            if (selectAll.checked) selectedDead.add(box.dataset.id);
+        }
+        updateBatchButton();
+    };
+    const rows = ids.map(id => {
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.dataset.id = id;
+        box.disabled = !writable;
+        box.onchange = () => {
+            if (box.checked) selectedDead.add(id);
+            else selectedDead.delete(id);
+            selectAll.checked = boxes.length > 0 && selectedDead.size === boxes.length;
+            updateBatchButton();
+        };
+        boxes.push(box);
+        return [box, link(id), writable ? button("重投", async () => {
+            if (!confirm("确认将 " + id + " 重新投递至 " + group + "？")) return;
+            await api("redrive", {id,group}, id);
+            await loadTopic();
+            await deadLetters(group);
+        }, true) : "只读"];
+    });
+    table("dead", [writable ? selectAll : "", "消息 ID", "操作"], rows);
+    updateBatchButton();
     el("deadPanel").hidden = false;
 }
+el("redriveSelected").onclick = run(async () => {
+    const topic = el("topic").value;
+    const group = activeDeadGroup;
+    const ids = Array.from(selectedDead);
+    if (!ids.length) return;
+    if (!confirm("确认批量重投 " + ids.length + " 条死信至 " + topic + " / " + group + "？")) return;
+    const confirmValue = topic + "/" + group + "/" + ids.length;
+    const summary = await api("redrive-batch", {topic, group, ids: ids.join(",")},
+        confirmValue, "X-Confirm-Batch");
+    await loadTopic();
+    await deadLetters(group, true);
+    const msg = "已重投 " + summary.redriven + " 条，跳过 " + summary.skipped + " 条"
+        + (summary.failed && summary.failed.length ? "，失败 " + summary.failed.length + " 条" : "");
+    el("deadSummary").textContent = msg;
+    el("deadSummary").hidden = false;
+});
 async function loadTopic() {
     const current = ++revision;
     const topic = el("topic").value;
     el("deadPanel").hidden = true;
+    selectedDead.clear();
+    updateBatchButton();
     el("policy").textContent = topics.find(t => t.name === topic)?.rule ?? "";
     el("next").disabled = el("prev").disabled = true;
     el("groups").replaceChildren();
@@ -169,7 +228,11 @@ el("exit").onclick = logout;
 el("topic").onchange = run(() => {pages = ["0"]; return loadTopic();});
 el("lookup").onsubmit = run(() => details(el("uuid").value.trim()));
 el("close").onclick = () => el("detail").close();
-el("hideDead").onclick = () => el("deadPanel").hidden = true;
+el("hideDead").onclick = () => {
+    el("deadPanel").hidden = true;
+    selectedDead.clear();
+    updateBatchButton();
+};
 el("next").onclick = run(() => {pages.push(nextOffset); return loadTopic();});
 el("prev").onclick = run(() => {pages.pop(); return loadTopic();});
 

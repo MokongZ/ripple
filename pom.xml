@@ -20,10 +20,24 @@
             <distribution>repo</distribution>
         </license>
     </licenses>
+    <developers>
+        <developer>
+            <id>MokongZ</id>
+            <name>MokongZ</name>
+            <url>https://github.com/MokongZ</url>
+        </developer>
+    </developers>
     <scm>
         <url>https://github.com/MokongZ/ripple</url>
         <connection>scm:git:https://github.com/MokongZ/ripple.git</connection>
     </scm>
+    <distributionManagement>
+        <repository>
+            <id>github</id>
+            <name>GitHub Packages</name>
+            <url>https://maven.pkg.github.com/MokongZ/ripple</url>
+        </repository>
+    </distributionManagement>
     <properties>
         <java.version>17</java.version>
     </properties>

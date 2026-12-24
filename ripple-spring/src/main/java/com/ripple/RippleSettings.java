@@ -6,7 +6,7 @@ import org.springframework.core.env.Environment;
 import java.time.Duration;
 
 /** One validated snapshot per application context. Provider options remain lazy. */
-record RippleSettings(String storageType, String instance, int maxBytes, boolean notifications,
+record RippleSettings(String storageType, boolean verifySchema, String instance, int maxBytes, boolean notifications,
                       long retention, RippleAdmin.Rule rule, BrokerTiming timing, int maxInFlight,
                       boolean autoCreate, int retries, long pollMillis, long retryMillis,
                       int maxChecks, long metricsInterval, SendPolicy sendPolicy, FlowPolicy flow, int reserveConnections) {
@@ -19,6 +19,7 @@ record RippleSettings(String storageType, String instance, int maxBytes, boolean
                 reader.seconds("shutdown-timeout-seconds", 5));
         return new RippleSettings(
                 reader.value("storage.type", String.class, "").trim(),
+                reader.value("storage.verify-schema", Boolean.class, true),
                 reader.value("instance-id", String.class, ""),
                 reader.integer("max-message-bytes", 4194304, 1),
                 reader.value("notifications", Boolean.class, false),

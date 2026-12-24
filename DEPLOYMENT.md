@@ -99,3 +99,10 @@ ripple:
 - [ ] 使用 `ripple-benchmark` 按真实消息大小、顺序键基数与消费组数跑完稳态压测与 `--mode=soak` 浸泡测试，确认连接池无等待、表行数在 `purge` 后收敛。
 - [ ] 核对 Prometheus 指标抓取正常，且多实例聚合 `ripple_backlog` 时使用 `max` 而非 `sum`。
 - [ ] 在独立测试环境演练一次数据库重启与死信重投流程。
+
+---
+
+## 6. 启动期 Schema 预检与制品引入
+
+- **Schema 启动预检**：`ripple.storage.verify-schema` 默认为 `true`。PostgreSQL 与 MySQL 启动时会自动核对所需的表、列、视图、函数与核心索引；若存在缺失会立即启动失败并打印具体缺失项及对应 SQL 脚本路径。若现场数据库账号受限或需临时跳过，可显式设置 `ripple.storage.verify-schema=false`。
+- **GitHub Packages 发布与引入**：推送 `v*`（非 `-jre8`）Tag 会触发 [.github/workflows/release.yml](.github/workflows/release.yml) 完成全量验证并发布至 GitHub Packages（`https://maven.pkg.github.com/MokongZ/ripple`），内部项目配置 Maven `settings.xml` 鉴权后即可直接通过 `ripple-bom` 引入对应版本。

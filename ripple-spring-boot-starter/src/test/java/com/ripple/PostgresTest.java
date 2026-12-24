@@ -739,4 +739,33 @@ class PostgresTest {
                     assertEquals(0, store.pending("seq", "seq", true));
                 });
     }
+
+    @Test
+    void verifySchemaFailsFastOnMissingObjects() {
+        runner.run(c -> {
+            StorageEngine store = c.getBean(StorageEngine.class);
+            assertDoesNotThrow(store::verifySchema);
+            JdbcTemplate db = new JdbcTemplate(c.getBean(DataSource.class));
+            db.execute("DROP INDEX ripple.ripple_events_stamp");
+            try {
+                RippleException error = assertThrows(RippleException.class, store::verifySchema);
+                assertEquals(RippleFailure.Code.STORAGE, error.code());
+                assertTrue(error.getMessage().contains("ripple_events_stamp"), error.getMessage());
+                assertTrue(error.getMessage().contains("ripple.sql"), error.getMessage());
+                runner.run(failed -> {
+                    Throwable cause = failed.getStartupFailure();
+                    while (cause != null && !(cause instanceof RippleException)) {
+                        cause = cause.getCause();
+                    }
+                    RippleException startup = assertInstanceOf(RippleException.class, cause);
+                    assertEquals(RippleFailure.Code.STORAGE, startup.code());
+                    assertTrue(startup.getMessage().contains("ripple_events_stamp"));
+                });
+                runner.withPropertyValues("ripple.storage.verify-schema=false")
+                        .run(skipped -> assertNull(skipped.getStartupFailure()));
+            } finally {
+                db.execute("CREATE INDEX IF NOT EXISTS ripple_events_stamp ON ripple.events(stamp)");
+            }
+        });
+    }
 }

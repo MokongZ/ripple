@@ -53,6 +53,11 @@ public final class MysqlStorage implements StorageEngine {
         return source == resource;
     }
 
+    @Override
+    public void verifySchema() {
+        MysqlSchemaCheck.verify(source);
+    }
+
     private <T> T write(JdbcScope.Work<T> operation) {
         return scope.run(source, true, operation);
     }

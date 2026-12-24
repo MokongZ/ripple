@@ -21,9 +21,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -123,6 +126,21 @@ public final class Console implements AutoCloseable {
                     boolean changed = store.redrive(id, required(params, "group"));
                     LOG.log(System.Logger.Level.INFO, "Console redrive id=" + id + " accepted=" + changed);
                     json(request, changed ? 200 : 409, changed ? "已重投" : "消息已不在死信队列或同键消息正在投递");
+                } else if (path.equals("/api/redrive-batch")) {
+                    if (!writable || !request.getRequestMethod().equals("POST")) {
+                        json(request, 403, "未开启重投或请求方式错误");
+                        return;
+                    }
+                    String topic = required(params, "topic");
+                    String group = required(params, "group");
+                    List<UUID> ids = parseBatchIds(required(params, "ids"));
+                    String expected = topic + "/" + group + "/" + ids.size();
+                    if (!expected.equals(request.getRequestHeaders().getFirst("X-Confirm-Batch"))) {
+                        json(request, 400, "请确认批量重投参数");
+                        return;
+                    }
+                    Map<String, Object> summary = redriveBatch(topic, group, ids);
+                    json(request, 200, summary);
                 } else if (request.getRequestMethod().equals("GET")) {
                     Object result = read(path, params);
                     json(request, result == null ? 404 : 200, result == null ? "没有记录" : result);
@@ -136,6 +154,50 @@ public final class Console implements AutoCloseable {
                 json(request, 503, "存储查询失败，请检查连接和表结构");
             }
         }
+    }
+
+    private List<UUID> parseBatchIds(String raw) {
+        String[] parts = raw.split(",", -1);
+        Set<UUID> unique = new LinkedHashSet<>();
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) {
+                throw new IllegalArgumentException("Empty message id");
+            }
+            unique.add(UUID.fromString(trimmed));
+        }
+        if (unique.isEmpty() || unique.size() > 100) {
+            throw new IllegalArgumentException("Batch size must be 1..100");
+        }
+        return new ArrayList<>(unique);
+    }
+
+    private Map<String, Object> redriveBatch(String topic, String group, List<UUID> ids) {
+        int redriven = 0;
+        int skipped = 0;
+        List<String> failed = new ArrayList<>();
+        for (UUID id : ids) {
+            try {
+                if (store.redrive(id, group)) {
+                    redriven++;
+                } else {
+                    skipped++;
+                }
+            } catch (RuntimeException error) {
+                LOG.log(System.Logger.Level.WARNING,
+                        "Console batch redrive failed id=" + id + " type=" + error.getClass().getName());
+                failed.add(id.toString());
+            }
+        }
+        LOG.log(System.Logger.Level.INFO,
+                "Console batch redrive topic=" + topic + " group=" + group
+                        + " requested=" + ids.size() + " redriven=" + redriven
+                        + " skipped=" + skipped + " failed=" + failed.size());
+        return Map.of(
+                "requested", ids.size(),
+                "redriven", redriven,
+                "skipped", skipped,
+                "failed", failed);
     }
 
     private boolean decide(UUID id, int generation, String action) {

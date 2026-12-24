@@ -25,13 +25,22 @@ class ConsoleTest {
 
     private HttpResponse<String> request(Console console, String path, boolean auth, String confirmation)
             throws IOException, InterruptedException {
+        return request(console, path, auth, confirmation, "X-Confirm-Id", false);
+    }
+
+    private HttpResponse<String> request(Console console, String path, boolean auth,
+            String confirmation, String confirmHeader, boolean post)
+            throws IOException, InterruptedException {
         HttpRequest.Builder builder = HttpRequest.newBuilder(
                 URI.create("http://127.0.0.1:" + console.port() + path)).timeout(Duration.ofSeconds(5));
         if (auth) {
             builder.header("Authorization", "Bearer " + token);
         }
         if (confirmation != null) {
-            builder.header("X-Confirm-Id", confirmation).POST(HttpRequest.BodyPublishers.noBody());
+            builder.header(confirmHeader, confirmation);
+        }
+        if (confirmation != null || post) {
+            builder.method("POST", HttpRequest.BodyPublishers.noBody());
         }
         return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }
@@ -100,6 +109,44 @@ class ConsoleTest {
             assertEquals(200, request(console, action, true, id.toString()).statusCode());
             assertEquals(409, request(console, action, true, id.toString()).statusCode());
             assertEquals(1, writer.pending("orders", "billing", false));
+        }
+    }
+
+    @Test
+    void batchRedriveRequiresConfirmationAndReportsCounts(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("batch.db");
+        FileStorage store = new FileStorage(file);
+        store.subscribe("orders", "billing");
+        UUID first = store.append(new Message("orders", "m1"));
+        UUID second = store.append(new Message("orders", "m2"));
+        UUID live = store.append(new Message("orders", "m3"));
+        for (int i = 0; i < 2; i++) {
+            StorageEngine.Delivery delivery = store.claim("orders", "billing", Duration.ofSeconds(10)).orElseThrow();
+            assertTrue(store.deadLetter(delivery));
+        }
+        assertEquals(2, store.pending("orders", "billing", true));
+        assertEquals(1, store.pending("orders", "billing", false));
+        String ids = first + "," + second + "," + live;
+        String path = "/api/redrive-batch?topic=orders&group=billing&ids=" + ids;
+        try (Console readonly = new Console(store, token, false, 0)) {
+            assertEquals(403, request(readonly, path, true, "orders/billing/3", "X-Confirm-Batch", true)
+                    .statusCode());
+        }
+        try (Console console = new Console(store, token, true, 0)) {
+            assertEquals(400, request(console, path, true, "orders/billing/2", "X-Confirm-Batch", true)
+                    .statusCode());
+            assertEquals(400, request(console, "/api/redrive-batch?topic=orders&group=billing&ids=not-a-uuid",
+                    true, "orders/billing/1", "X-Confirm-Batch", true).statusCode());
+            assertEquals(400, request(console, "/api/redrive-batch?topic=orders&group=billing&ids=",
+                    true, "orders/billing/0", "X-Confirm-Batch", true).statusCode());
+            HttpResponse<String> response =
+                    request(console, path, true, "orders/billing/3", "X-Confirm-Batch", true);
+            assertEquals(200, response.statusCode());
+            assertTrue(response.body().contains("\"requested\":3"), response.body());
+            assertTrue(response.body().contains("\"redriven\":2"), response.body());
+            assertTrue(response.body().contains("\"skipped\":1"), response.body());
+            assertEquals(0, store.pending("orders", "billing", true));
+            assertEquals(3, store.pending("orders", "billing", false));
         }
     }
 }

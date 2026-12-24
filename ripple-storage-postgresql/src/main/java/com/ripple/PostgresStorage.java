@@ -66,6 +66,11 @@ public final class PostgresStorage implements StorageEngine {
         return source == resource;
     }
 
+    @Override
+    public void verifySchema() {
+        PostgresSchemaCheck.verify(source);
+    }
+
     private <T> T execute(String sql, Action<T> action, Object... args) {
         return transaction(c -> execute(c, sql, action, args));
     }

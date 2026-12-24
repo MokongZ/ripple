@@ -43,7 +43,7 @@ public class RippleAutoConfiguration {
     @ConditionalOnMissingBean
     StorageEngine rippleStorage(ApplicationContext application, Environment env, RippleSettings settings) {
         StorageProvider provider = StorageProvider.select(settings.storageType(), application.getClassLoader());
-        return provider.open(
+        StorageEngine engine = provider.open(
                 new StorageContext(
                         key ->
                                 env.getProperty(
@@ -55,6 +55,10 @@ public class RippleAutoConfiguration {
                                         new TransactionAwareDataSourceProxy(
                                                 application.getBean(DataSource.class)))
                                         : application.getBean(type)));
+        if (settings.verifySchema()) {
+            engine.verifySchema();
+        }
+        return engine;
     }
 
     @Bean

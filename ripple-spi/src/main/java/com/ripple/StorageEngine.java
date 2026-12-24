@@ -115,4 +115,8 @@ public interface StorageEngine {
         return () -> {
         };
     }
+
+    /** Validate required schema objects before accepting traffic. */
+    default void verifySchema() {
+    }
 }
