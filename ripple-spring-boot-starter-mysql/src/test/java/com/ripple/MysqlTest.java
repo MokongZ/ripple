@@ -12,6 +12,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -208,6 +209,35 @@ class MysqlTest {
                     tx.executeWithoutResult(status -> sender.append(new Message("notify", "ok")));
                     assertTrue(wake.await(5, TimeUnit.SECONDS));
                 });
+            }
+        });
+    }
+
+    @Test
+    void verifySchemaFailsFastOnMissingObjects() {
+        context().run(ctx -> {
+            StorageEngine store = ctx.getBean(StorageEngine.class);
+            assertDoesNotThrow(store::verifySchema);
+            JdbcTemplate db = new JdbcTemplate(ctx.getBean(DataSource.class));
+            db.execute("DROP INDEX events_stamp ON ripple_events");
+            try {
+                RippleException error = assertThrows(RippleException.class, store::verifySchema);
+                assertEquals(RippleFailure.Code.STORAGE, error.code());
+                assertTrue(error.getMessage().contains("events_stamp"), error.getMessage());
+                assertTrue(error.getMessage().contains("ripple-mysql.sql"), error.getMessage());
+                context().run(failed -> {
+                    Throwable cause = failed.getStartupFailure();
+                    while (cause != null && !(cause instanceof RippleException)) {
+                        cause = cause.getCause();
+                    }
+                    RippleException startup = assertInstanceOf(RippleException.class, cause);
+                    assertEquals(RippleFailure.Code.STORAGE, startup.code());
+                    assertTrue(startup.getMessage().contains("events_stamp"));
+                });
+                context().withPropertyValues("ripple.storage.verify-schema=false")
+                        .run(skipped -> assertNull(skipped.getStartupFailure()));
+            } finally {
+                db.execute("CREATE INDEX events_stamp ON ripple_events(stamp)");
             }
         });
     }

@@ -78,6 +78,15 @@ jobs:
           RIPPLE_REDIS_TEST_PASS: redispass
         run: bash verify.sh clean install
 
+      - name: Verify SDK binary API compatibility
+        run: python3 release/check_api.py
+
+      - name: Pre-build SDK sources and Javadoc JARs
+        run: >-
+          mvn -B -ntp -Plocal-release -DskipTests
+          -pl '!ripple-example,!ripple-benchmark,!ripple-storage-tck,!ripple-console'
+          package
+
       - name: Verify tag matches pom.xml version
         if: github.event_name == 'push'
         run: |
@@ -88,9 +97,11 @@ jobs:
             exit 1
           fi
 
-      - name: Publish Maven artifacts to GitHub Packages
+      - name: Publish SDK Maven artifacts to GitHub Packages
         if: github.event_name == 'push' || inputs.dry_run == false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mvn -B -ntp -Plocal-release -DskipTests deploy
+        run: >-
+          mvn -B -ntp -Plocal-release -DskipTests
+          -pl '!ripple-example,!ripple-benchmark,!ripple-storage-tck,!ripple-console'
+          deploy

@@ -104,7 +104,7 @@ async function deadLetters(group, keepSummary = false) {
     el("deadTitle").textContent = group + " · 死信（最多 100 条）";
     const selectAll = document.createElement("input");
     selectAll.type = "checkbox";
-    selectAll.ariaLabel = "全选";
+    selectAll.setAttribute("aria-label", "全选");
     selectAll.disabled = !writable || !ids.length;
     const boxes = [];
     selectAll.onchange = () => {
@@ -138,21 +138,33 @@ async function deadLetters(group, keepSummary = false) {
     updateBatchButton();
     el("deadPanel").hidden = false;
 }
+function batchConfirmation(topic, group, count) {
+    const bytes = new TextEncoder().encode(topic + "\0" + group + "\0" + count);
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
 el("redriveSelected").onclick = run(async () => {
     const topic = el("topic").value;
     const group = activeDeadGroup;
     const ids = Array.from(selectedDead);
     if (!ids.length) return;
     if (!confirm("确认批量重投 " + ids.length + " 条死信至 " + topic + " / " + group + "？")) return;
-    const confirmValue = topic + "/" + group + "/" + ids.length;
+    const confirmValue = batchConfirmation(topic, group, ids.length);
     const summary = await api("redrive-batch", {topic, group, ids: ids.join(",")},
         confirmValue, "X-Confirm-Batch");
-    await loadTopic();
-    await deadLetters(group, true);
     const msg = "已重投 " + summary.redriven + " 条，跳过 " + summary.skipped + " 条"
         + (summary.failed && summary.failed.length ? "，失败 " + summary.failed.length + " 条" : "");
     el("deadSummary").textContent = msg;
     el("deadSummary").hidden = false;
+    el("deadPanel").hidden = false;
+    try {
+        await loadTopic();
+        await deadLetters(group, true);
+    } catch (error) {
+        el("notice").textContent = msg + "（列表刷新失败：" + error.message + "）";
+        el("notice").hidden = false;
+    }
 });
 async function loadTopic() {
     const current = ++revision;

@@ -1,6 +1,5 @@
 package com.ripple;
 
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +12,8 @@ final class MysqlSchemaCheck {
                     + "or set ripple.storage.verify-schema=false to skip.";
     private static final String COLUMNS_SQL =
             "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = DATABASE()";
+    private static final String VIEWS_SQL =
+            "SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()";
     private static final String INDEXES_SQL =
             "SELECT DISTINCT index_name FROM information_schema.statistics WHERE table_schema = DATABASE()";
     private static final Map<String, List<String>> REQUIRED_TABLES = requiredTables();
@@ -33,11 +34,12 @@ final class MysqlSchemaCheck {
                 "MySQL",
                 HINT,
                 COLUMNS_SQL,
+                VIEWS_SQL,
                 INDEXES_SQL,
                 REQUIRED_TABLES,
                 REQUIRED_VIEWS,
                 REQUIRED_INDEXES,
-                Collections.emptyList());
+                null);
     }
 
     private static Map<String, List<String>> requiredTables() {

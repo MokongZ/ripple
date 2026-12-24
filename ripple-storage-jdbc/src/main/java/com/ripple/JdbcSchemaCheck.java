@@ -14,8 +14,13 @@ import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
 
-/** Validates required tables, columns, views, and indexes on startup. */
+/** Validates required tables, columns, views, and indexes on startup using a single connection. */
 final class JdbcSchemaCheck {
+    @FunctionalInterface
+    interface ExtraCheck {
+        void inspect(Connection connection, List<String> missing) throws SQLException;
+    }
+
     private JdbcSchemaCheck() {
     }
 
@@ -24,11 +29,12 @@ final class JdbcSchemaCheck {
             String engine,
             String hint,
             String columnsSql,
+            String viewsSql,
             String indexesSql,
             Map<String, List<String>> requiredTables,
             List<String> requiredViews,
             List<String> requiredIndexes,
-            List<String> extraMissing) {
+            ExtraCheck extraCheck) {
         List<String> missing = new ArrayList<>();
         try (Connection connection = source.getConnection()) {
             Map<String, Set<String>> columns = loadColumns(connection, columnsSql);
@@ -45,8 +51,9 @@ final class JdbcSchemaCheck {
                     }
                 }
             }
+            Set<String> views = loadSet(connection, viewsSql);
             for (String view : requiredViews) {
-                if (!columns.containsKey(view.toLowerCase(Locale.ROOT))) {
+                if (!views.contains(view.toLowerCase(Locale.ROOT))) {
                     missing.add("view " + view);
                 }
             }
@@ -56,7 +63,9 @@ final class JdbcSchemaCheck {
                     missing.add("index " + index);
                 }
             }
-            missing.addAll(extraMissing);
+            if (extraCheck != null) {
+                extraCheck.inspect(connection, missing);
+            }
         } catch (SQLException failure) {
             throw new RippleException(
                     RippleFailure.Code.STORAGE,

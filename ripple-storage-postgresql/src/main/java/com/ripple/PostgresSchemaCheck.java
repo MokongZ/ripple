@@ -1,8 +1,5 @@
 package com.ripple;
 
-import java.sql.Connection;
-import java.sql.SQLException;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +12,8 @@ final class PostgresSchemaCheck {
                     + "or set ripple.storage.verify-schema=false to skip.";
     private static final String COLUMNS_SQL =
             "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'ripple'";
+    private static final String VIEWS_SQL =
+            "SELECT table_name FROM information_schema.views WHERE table_schema = 'ripple'";
     private static final String INDEXES_SQL =
             "SELECT indexname FROM pg_indexes WHERE schemaname = 'ripple'";
     private static final String FUNCTIONS_SQL =
@@ -37,28 +36,22 @@ final class PostgresSchemaCheck {
     }
 
     static void verify(DataSource source) {
-        List<String> extraMissing = Collections.emptyList();
-        try (Connection connection = source.getConnection()) {
-            Set<String> functions = JdbcSchemaCheck.loadSet(connection, FUNCTIONS_SQL);
-            if (!functions.contains("publish")) {
-                extraMissing = List.of("function ripple.publish");
-            }
-        } catch (SQLException failure) {
-            throw new RippleException(
-                    RippleFailure.Code.STORAGE,
-                    "Failed to inspect RippleMQ PostgreSQL schema. " + HINT,
-                    failure);
-        }
         JdbcSchemaCheck.verify(
                 source,
                 "PostgreSQL",
                 HINT,
                 COLUMNS_SQL,
+                VIEWS_SQL,
                 INDEXES_SQL,
                 REQUIRED_TABLES,
                 REQUIRED_VIEWS,
                 REQUIRED_INDEXES,
-                extraMissing);
+                (connection, missing) -> {
+                    Set<String> functions = JdbcSchemaCheck.loadSet(connection, FUNCTIONS_SQL);
+                    if (!functions.contains("publish")) {
+                        missing.add("function ripple.publish");
+                    }
+                });
     }
 
     private static Map<String, List<String>> requiredTables() {

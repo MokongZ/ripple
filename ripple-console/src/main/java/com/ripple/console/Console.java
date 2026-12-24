@@ -22,10 +22,12 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -134,7 +136,7 @@ public final class Console implements AutoCloseable {
                     String topic = required(params, "topic");
                     String group = required(params, "group");
                     List<UUID> ids = parseBatchIds(required(params, "ids"));
-                    String expected = topic + "/" + group + "/" + ids.size();
+                    String expected = batchConfirmation(topic, group, ids.size());
                     if (!expected.equals(request.getRequestHeaders().getFirst("X-Confirm-Batch"))) {
                         json(request, 400, "请确认批量重投参数");
                         return;
@@ -156,6 +158,12 @@ public final class Console implements AutoCloseable {
         }
     }
 
+    static String batchConfirmation(String topic, String group, int count) {
+        String raw = topic + "\0" + group + "\0" + count;
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
     private List<UUID> parseBatchIds(String raw) {
         String[] parts = raw.split(",", -1);
         Set<UUID> unique = new LinkedHashSet<>();
@@ -164,7 +172,10 @@ public final class Console implements AutoCloseable {
             if (trimmed.isEmpty()) {
                 throw new IllegalArgumentException("Empty message id");
             }
-            unique.add(UUID.fromString(trimmed));
+            UUID id = UUID.fromString(trimmed);
+            if (!unique.add(id)) {
+                throw new IllegalArgumentException("Duplicate message id: " + id);
+            }
         }
         if (unique.isEmpty() || unique.size() > 100) {
             throw new IllegalArgumentException("Batch size must be 1..100");
@@ -176,8 +187,14 @@ public final class Console implements AutoCloseable {
         int redriven = 0;
         int skipped = 0;
         List<String> failed = new ArrayList<>();
+        RippleAdmin admin = store.admin();
         for (UUID id : ids) {
             try {
+                Optional<RippleAdmin.Metadata> metadata = admin.metadata(id);
+                if (metadata.isEmpty() || !topic.equals(metadata.get().topic())) {
+                    skipped++;
+                    continue;
+                }
                 if (store.redrive(id, group)) {
                     redriven++;
                 } else {
